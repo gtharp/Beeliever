@@ -1,0 +1,561 @@
+import SwiftUI
+import Charts
+
+enum HistoryRange: String, CaseIterable, Identifiable {
+    case day = "24 Hours", week = "7 Days", month = "30 Days"
+    var id: String { rawValue }
+}
+
+struct HistoryCard: View {
+    @Environment(Store.self) private var store
+    @State private var range: HistoryRange = .day
+
+    var body: some View {
+        Card {
+            Picker("", selection: $range) {
+                ForEach(HistoryRange.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            switch range {
+            case .day: DayChart()
+            case .week: WeekChart()
+            case .month: MonthChart()
+            }
+        }
+    }
+}
+
+// MARK: - 24 hours
+
+private struct DayChart: View {
+    @Environment(Store.self) private var store
+    /// Raw hover position; changes on every mouse move, so the body never reads it.
+    @State private var hover: Date?
+    /// Timestamp of the 5-minute sample nearest the pointer; changes only when that sample does.
+    @State private var pickedDate: Date?
+
+    var body: some View {
+        let cutoff = Date().addingTimeInterval(-24 * 3600)
+        let samples = store.snapshot.runtime.filter { $0.date >= cutoff }
+        let temps = samples.flatMap {
+            [$0.indoorTemperature, $0.outdoorTemperature,
+             showsCool($0) ? $0.setpointCool : nil, showsHeat($0) ? $0.setpointHeat : nil]
+        }.compactMap { store.temp($0) }
+        let anyHeat = samples.contains(where: showsHeat), anyCool = samples.contains(where: showsCool)
+        let lo = (temps.min() ?? 60) - 1.5, hi = (temps.max() ?? 90) + 1.5
+        let active = samples.filter { $0.anyConditioning > 0 }
+        let pick = pickedDate.flatMap { d in samples.first { $0.date == d } }
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                legend("Indoor", .primary)
+                legend("Outdoor", Theme.outdoor, dashed: true)
+                if anyHeat { legend("Heat to", Theme.heat.opacity(0.8), dashed: true) }
+                if anyCool { legend("Cool to", Theme.cool.opacity(0.8), dashed: true) }
+                HStack(spacing: 4) {
+                    RoundedRectangle(cornerRadius: 2).fill(Theme.cool.opacity(0.25)).frame(width: 10, height: 8)
+                    Text("Running")
+                }
+            }
+            .font(.system(size: 10))
+            .foregroundStyle(.secondary)
+
+            Chart {
+                ForEach(active) { r in
+                    RectangleMark(xStart: .value("t", r.date), xEnd: .value("t", r.date.addingTimeInterval(300)))
+                        .foregroundStyle(Theme.color(for: r.dominantActivity).opacity(0.22))
+                }
+                ForEach(samples) { r in
+                    if let v = store.temp(r.outdoorTemperature) {
+                        LineMark(x: .value("Time", r.date), y: .value("Temp", v), series: .value("s", "Outdoor"))
+                            .foregroundStyle(Theme.outdoor)
+                            .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
+                            .interpolationMethod(.catmullRom)
+                    }
+                    if let v = store.temp(r.setpointCool), showsCool(r) {
+                        LineMark(x: .value("Time", r.date), y: .value("Temp", v), series: .value("s", "Cool setpoint"))
+                            .foregroundStyle(Theme.cool.opacity(0.8))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                            .interpolationMethod(.stepEnd)
+                    }
+                    if let v = store.temp(r.setpointHeat), showsHeat(r) {
+                        LineMark(x: .value("Time", r.date), y: .value("Temp", v), series: .value("s", "Heat setpoint"))
+                            .foregroundStyle(Theme.heat.opacity(0.8))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                            .interpolationMethod(.stepEnd)
+                    }
+                    if let v = store.temp(r.indoorTemperature) {
+                        LineMark(x: .value("Time", r.date), y: .value("Temp", v), series: .value("s", "Indoor"))
+                            .foregroundStyle(Color.primary)
+                            .lineStyle(StrokeStyle(lineWidth: 2))
+                            .interpolationMethod(.catmullRom)
+                    }
+                }
+                if let pick {
+                    RuleMark(x: .value("Selected", pick.date))
+                        .foregroundStyle(Color.primary.opacity(0.35))
+                        .annotation(position: .top, spacing: 0, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
+                            DayTooltip(store: store, sample: pick)
+                        }
+                    if let v = store.temp(pick.indoorTemperature) {
+                        PointMark(x: .value("Time", pick.date), y: .value("Temp", v))
+                            .foregroundStyle(Color.primary).symbolSize(40)
+                    }
+                }
+            }
+            .chartYScale(domain: lo...hi)
+            .chartXSelection(value: $hover)
+            .onChange(of: hover) { _, d in
+                let nearest = d.flatMap { d in
+                    samples.min { abs($0.date.timeIntervalSince(d)) < abs($1.date.timeIntervalSince(d)) }?.date
+                }
+                if nearest != pickedDate { pickedDate = nearest }
+            }
+            .chartXAxis {
+                AxisMarks(preset: .aligned, values: .stride(by: .hour, count: 6)) { _ in
+                    AxisGridLine().foregroundStyle(Color.primary.opacity(0.06))
+                    AxisValueLabel(format: .dateTime.hour())
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { v in
+                    AxisGridLine().foregroundStyle(Color.primary.opacity(0.06))
+                    AxisValueLabel { if let d = v.as(Double.self) { Text("\(Int(d))°") } }
+                }
+            }
+            .frame(height: 170)
+
+            ActivityStrip(samples: samples)
+                .frame(height: 10)
+                .padding(.trailing, 26)
+        }
+    }
+
+    /// Which setpoints matter depends on the mode the thermostat was in.
+    private func showsCool(_ r: RuntimeSample) -> Bool { ["cool", "auto"].contains(r.systemMode ?? "") }
+    private func showsHeat(_ r: RuntimeSample) -> Bool { ["heat", "auto", "auxiliary_heat"].contains(r.systemMode ?? "") }
+
+    private func legend(_ name: String, _ color: Color, dashed: Bool = false) -> some View {
+        HStack(spacing: 4) {
+            Path { p in p.move(to: .init(x: 0, y: 4)); p.addLine(to: .init(x: 12, y: 4)) }
+                .stroke(color, style: StrokeStyle(lineWidth: 2, dash: dashed ? [3, 2] : []))
+                .frame(width: 12, height: 8)
+            Text(name)
+        }
+    }
+}
+
+/// Rendered inside a Charts annotation, which doesn't carry the app's custom
+/// environment (reading @Environment(Store.self) there crashes), so the store is passed in.
+private struct DayTooltip: View {
+    var store: Store
+    var sample: RuntimeSample
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(sample.date, format: .dateTime.weekday(.abbreviated).hour().minute())
+                .font(.system(size: 10, weight: .semibold))
+            HStack(spacing: 8) {
+                Text("In \(store.tempString(sample.indoorTemperature, decimals: 1))")
+                Text("Out \(store.tempString(sample.outdoorTemperature))").foregroundStyle(Theme.outdoor)
+            }
+            Text(sample.dominantActivity.label + (sample.climate.map { " · \($0)" } ?? ""))
+                .foregroundStyle(Theme.color(for: sample.dominantActivity))
+        }
+        .font(.system(size: 10).monospacedDigit())
+        .padding(6)
+        .background(RoundedRectangle(cornerRadius: 7).fill(.regularMaterial))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.primary.opacity(0.1)))
+    }
+}
+
+/// A thin barcode of every 5-minute interval, colored by what was running.
+private struct ActivityStrip: View {
+    var samples: [RuntimeSample]
+
+    var body: some View {
+        Canvas { ctx, size in
+            guard let first = samples.first?.date else { return }
+            let span = max(1, Date().timeIntervalSince(first))
+            for s in samples where s.dominantActivity != .idle {
+                let x = s.date.timeIntervalSince(first) / span * size.width
+                let w = max(1, 300 / span * size.width)
+                let intensity = Double(max(s.anyConditioning, s.fan)) / 300
+                ctx.fill(Path(roundedRect: CGRect(x: x, y: 0, width: w + 0.4, height: size.height), cornerRadius: 1),
+                         with: .color(Theme.color(for: s.dominantActivity).opacity(0.35 + 0.65 * intensity)))
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: 3).fill(Color.primary.opacity(0.06)))
+        .clipShape(RoundedRectangle(cornerRadius: 3))
+    }
+}
+
+// MARK: - 7 days
+
+private struct RuntimeBar: Identifiable {
+    var id: String { day.dateString + kind }
+    var day: DaySummary
+    var kind: String
+    var hours: Double
+}
+
+private func bars(_ days: [DaySummary]) -> [RuntimeBar] {
+    days.flatMap { d in
+        [RuntimeBar(day: d, kind: "Cooling", hours: Dur.hours(d.cool)),
+         RuntimeBar(day: d, kind: "Heating", hours: Dur.hours(d.heat)),
+         RuntimeBar(day: d, kind: "Aux heat", hours: Dur.hours(d.aux))]
+    }.filter { $0.hours > 0 }
+}
+
+private let kindColors: KeyValuePairs<String, Color> = ["Cooling": Theme.cool, "Heating": Theme.heat, "Aux heat": Theme.aux]
+
+private struct WeekChart: View {
+    @Environment(Store.self) private var store
+    /// Raw hover position; changes on every mouse move, so the body never reads it.
+    @State private var hover: Date?
+    /// The hovered day; only changes when the pointer crosses into another day.
+    @State private var pickedDay: String?
+
+    var body: some View {
+        let s = store.stats
+        let week = s.week
+        let pickDay = pickedDay.flatMap { key in week.first { $0.dateString == key } }
+        let highs = Dictionary(week.compactMap { d in d.maxOutdoor.map { (d.dateString, $0) } },
+                               uniquingKeysWith: { a, _ in a })
+        let fmt = Fmt.ymd(in: s.calendar.timeZone)
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(Dur.short(s.weekConditioning))
+                    .font(.system(size: 22, weight: .semibold, design: .rounded).monospacedDigit())
+                Text("this week").font(.system(size: 11)).foregroundStyle(.secondary)
+                if let v = s.vsLastWeek { DeltaBadge(fraction: v) }
+                Spacer()
+                Text(String(format: "≈ $%.2f", s.costWeek))
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            Chart(bars(week)) { b in
+                BarMark(x: .value("Day", b.day.date, unit: .day), y: .value("Hours", b.hours))
+                    .foregroundStyle(by: .value("Kind", b.kind))
+                    .cornerRadius(4)
+                    .opacity(pickDay == nil || pickDay?.dateString == b.day.dateString ? 1 : 0.4)
+            }
+            .chartForegroundStyleScale(kindColors)
+            .chartLegend(.hidden)
+            .chartXSelection(value: $hover)
+            .chartXAxis {
+                AxisMarks(values: .stride(by: .day)) { _ in
+                    AxisValueLabel(format: .dateTime.weekday(.narrow), centered: true)
+                }
+            }
+            // Outdoor highs under the weekday labels. An overlay (not annotations,
+            // which Charts re-lays out on hover and made the bars jitter) can't move the plot.
+            .chartOverlay { proxy in
+                GeometryReader { geo in
+                    if let anchor = proxy.plotFrame {
+                        let plot = geo[anchor]
+                        ForEach(week) { d in
+                            if let hi = highs[d.dateString],
+                               let x = proxy.position(forX: d.date.addingTimeInterval(12 * 3600)) {
+                                Text(store.tempString(hi))
+                                    .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(Theme.outdoor)
+                                    .fixedSize()
+                                    .position(x: plot.minX + x, y: plot.maxY + 26)
+                            }
+                        }
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+            .chartYAxis {
+                AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { v in
+                    AxisGridLine().foregroundStyle(Color.primary.opacity(0.06))
+                    AxisValueLabel { if let h = v.as(Double.self) { Text("\(Int(h))h") } }
+                }
+            }
+            .frame(height: 160)
+            .padding(.bottom, 14)
+            .onChange(of: hover) { _, d in
+                let key = d.map { fmt.string(from: $0) }
+                if key != pickedDay { pickedDay = key }
+            }
+
+            // Fixed-size area so swapping hint ↔ details never shifts the layout.
+            Group {
+                if let d = pickDay {
+                    DayDetail(day: d)
+                } else {
+                    Text("Bars show hours of heating or cooling. The yellow number under each day is the outdoor high. Hover a day for details.")
+                        .font(.system(size: 10)).foregroundStyle(.tertiary)
+                }
+            }
+            .lineLimit(2)
+            .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28, alignment: .topLeading)
+        }
+    }
+}
+
+private struct DayDetail: View {
+    @Environment(Store.self) private var store
+    var day: DaySummary
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(day.date, format: .dateTime.weekday(.wide).month(.abbreviated).day())
+                .font(.system(size: 11, weight: .semibold))
+            if day.cool > 0 { Label(Dur.short(day.cool), systemImage: "snowflake").foregroundStyle(Theme.cool) }
+            if day.heat + day.aux > 0 { Label(Dur.short(day.heat + day.aux), systemImage: "flame.fill").foregroundStyle(Theme.heat) }
+            Label(Dur.short(day.fan), systemImage: "fan.fill").foregroundStyle(Theme.fan)
+            if let a = day.avgOutdoor { Text("avg \(store.tempString(a)) out").foregroundStyle(.secondary) }
+        }
+        .font(.system(size: 10.5).monospacedDigit())
+        .labelStyle(TightLabel())
+    }
+}
+
+// MARK: - 30 days
+
+private struct MonthChart: View {
+    @Environment(Store.self) private var store
+    /// Raw hover position; changes on every mouse move, so the body never reads it.
+    @State private var hover: Date?
+    /// The hovered day; only changes when the pointer crosses into another day.
+    @State private var pickedDay: String?
+
+    var body: some View {
+        let s = store.stats
+        let month = s.month
+        let pickDay = pickedDay.flatMap { key in month.first { $0.dateString == key } }
+        let fmt = Fmt.ymd(in: s.calendar.timeZone)
+        let total = month.reduce(0) { $0 + $1.cool + $1.heat + $1.aux }
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(Dur.short(total))
+                    .font(.system(size: 22, weight: .semibold, design: .rounded).monospacedDigit())
+                Text("in 30 days").font(.system(size: 11)).foregroundStyle(.secondary)
+                Spacer()
+                Text(String(format: "≈ $%.0f", s.costMonth))
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            Chart(bars(month)) { b in
+                BarMark(x: .value("Day", b.day.date, unit: .day), y: .value("Hours", b.hours))
+                    .foregroundStyle(by: .value("Kind", b.kind))
+                    .cornerRadius(2)
+                    .opacity(pickDay == nil || pickDay?.dateString == b.day.dateString ? 1 : 0.4)
+            }
+            .chartForegroundStyleScale(kindColors)
+            .chartLegend(.hidden)
+            .chartXSelection(value: $hover)
+            .onChange(of: hover) { _, d in
+                let key = d.map { fmt.string(from: $0) }
+                if key != pickedDay { pickedDay = key }
+            }
+            .chartXAxis {
+                AxisMarks(preset: .aligned, values: .stride(by: .day, count: 7)) { _ in
+                    AxisValueLabel(format: .dateTime.month(.abbreviated).day())
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { v in
+                    AxisGridLine().foregroundStyle(Color.primary.opacity(0.06))
+                    AxisValueLabel { if let h = v.as(Double.self) { Text("\(Int(h))h") } }
+                }
+            }
+            .frame(height: 120)
+
+            // Always reserve the row so the scatter below doesn't jump on hover.
+            Group {
+                if let d = pickDay { DayDetail(day: d) } else { Color.clear }
+            }
+            .frame(maxWidth: .infinity, minHeight: 16, maxHeight: 16, alignment: .leading)
+
+            WeatherScatter()
+        }
+    }
+}
+
+enum ScatterMode: String, CaseIterable, Identifiable {
+    case cooling = "Cooling", heating = "Heating"
+    var id: String { rawValue }
+}
+
+private struct ScatterPoint: Identifiable {
+    var id: String { day.dateString }
+    var day: DaySummary
+    var x: Double   // average outdoor temp, display units
+    var y: Double   // hours of runtime
+}
+
+/// beestat's signature insight: how much harder the system works as it gets
+/// hotter (or colder) outside, with a fitted trend line.
+///
+/// Shows cooling or heating, whichever ran. When both ran on a few days in the
+/// last 30, a small switch picks between them (starting on this week's season).
+/// Hidden entirely when neither ran.
+private struct WeatherScatter: View {
+    @Environment(Store.self) private var store
+    /// nil = follow the season automatically.
+    @State private var choice: ScatterMode?
+    /// Day under the pointer; changes only when the nearest dot changes.
+    @State private var hovered: String?
+
+    private static let minDaysForSwitch = 3
+
+    var body: some View {
+        let s = store.stats
+        let days = Array(s.month.dropLast())   // full days only
+        let coolPoints = points(days) { $0.cool }
+        let heatPoints = points(days) { $0.heat + $0.aux }
+        let both = coolPoints.count >= Self.minDaysForSwitch && heatPoints.count >= Self.minDaysForSwitch
+        let auto: ScatterMode = s.coolingSeason ? .cooling : .heating
+        let mode: ScatterMode = both ? (choice ?? auto)
+            : (coolPoints.count >= heatPoints.count ? .cooling : .heating)
+        let pts = mode == .cooling ? coolPoints : heatPoints
+
+        if !coolPoints.isEmpty || !heatPoints.isEmpty {
+            Divider().opacity(0.5)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(mode == .cooling ? "COOLING VS. OUTDOOR TEMP" : "HEATING VS. OUTDOOR TEMP")
+                        .font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundStyle(.secondary)
+                    Spacer()
+                    if both {
+                        Picker("", selection: Binding(get: { mode }, set: { choice = $0; hovered = nil })) {
+                            ForEach(ScatterMode.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .controlSize(.mini)
+                        .frame(width: 128)
+                    }
+                }
+                if pts.count >= 5 {
+                    chart(pts, mode: mode)
+                } else {
+                    Text("Not enough \(mode == .cooling ? "cooling" : "heating") days yet to compare with the weather.")
+                        .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func chart(_ pts: [ScatterPoint], mode: ScatterMode) -> some View {
+        let color = mode == .cooling ? Theme.cool : Theme.heat
+        let fit = linearFit(pts.map { ($0.x, $0.y) })
+        let xs = pts.map(\.x)
+        let pick = hovered.flatMap { key in pts.first { $0.id == key } }
+
+        Chart {
+            ForEach(pts) { p in
+                PointMark(x: .value("Outdoor", p.x), y: .value("Hours", p.y))
+                    .foregroundStyle(color.opacity(pick == nil || pick?.id == p.id ? 0.85 : 0.35))
+                    .symbolSize(28)
+            }
+            if let fit, let x0 = xs.min(), let x1 = xs.max() {
+                LineMark(x: .value("Outdoor", x0), y: .value("Hours", max(0, fit.a + fit.b * x0)), series: .value("s", "fit"))
+                    .foregroundStyle(Color.primary.opacity(0.6))
+                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                LineMark(x: .value("Outdoor", x1), y: .value("Hours", max(0, fit.a + fit.b * x1)), series: .value("s", "fit"))
+                    .foregroundStyle(Color.primary.opacity(0.6))
+                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+            }
+            if let pick {
+                // Crosshair through the hovered day.
+                RuleMark(x: .value("Outdoor", pick.x))
+                    .foregroundStyle(Color.primary.opacity(0.3))
+                    .lineStyle(StrokeStyle(lineWidth: 1))
+                RuleMark(y: .value("Hours", pick.y))
+                    .foregroundStyle(Color.primary.opacity(0.3))
+                    .lineStyle(StrokeStyle(lineWidth: 1))
+                PointMark(x: .value("Outdoor", pick.x), y: .value("Hours", pick.y))
+                    .foregroundStyle(color)
+                    .symbolSize(70)
+            }
+        }
+        .chartXScale(domain: .automatic(includesZero: false))
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 5)) { v in
+                AxisGridLine().foregroundStyle(Color.primary.opacity(0.06))
+                AxisValueLabel { if let d = v.as(Double.self) { Text("\(Int(d))°") } }
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { v in
+                AxisGridLine().foregroundStyle(Color.primary.opacity(0.06))
+                AxisValueLabel { if let h = v.as(Double.self) { Text("\(Int(h))h") } }
+            }
+        }
+        .chartOverlay { proxy in
+            GeometryReader { geo in
+                Rectangle().fill(.clear).contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        var key: String?
+                        if case .active(let loc) = phase, let anchor = proxy.plotFrame {
+                            let plot = geo[anchor]
+                            let here = CGPoint(x: loc.x - plot.minX, y: loc.y - plot.minY)
+                            // Nearest dot on screen, if the pointer is reasonably close to it.
+                            var best = CGFloat.infinity
+                            for p in pts {
+                                guard let at = proxy.position(for: (p.x, p.y)) else { continue }
+                                let d = hypot(at.x - here.x, at.y - here.y)
+                                if d < best { best = d; key = p.id }
+                            }
+                            if best > 40 { key = nil }
+                        }
+                        if key != hovered { hovered = key }
+                    }
+            }
+        }
+        .frame(height: 110)
+
+        // Fixed-height line: the trend sentence, or the hovered day's numbers.
+        Group {
+            if let pick {
+                HStack(spacing: 10) {
+                    Text(pick.day.date, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day())
+                        .fontWeight(.semibold)
+                    Text("avg \(store.tempString(pick.day.avgOutdoor)) out").foregroundStyle(Theme.outdoor)
+                    Label(Dur.short(Int(pick.y * 3600)), systemImage: mode == .cooling ? "snowflake" : "flame.fill")
+                        .foregroundStyle(color)
+                }
+                .labelStyle(TightLabel())
+                .monospacedDigit()
+            } else if let fit {
+                // Points are already in display units, so the slope is per displayed degree.
+                let minutes = Int(abs(fit.b * 60).rounded())
+                Text("Each \(store.useCelsius ? "1°C" : "1°F") \(mode == .cooling ? "hotter" : "colder") outside adds about \(minutes) min of \(mode == .cooling ? "cooling" : "heating") a day.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.system(size: 10.5))
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, minHeight: 14, maxHeight: 14, alignment: .leading)
+    }
+
+    private func points(_ days: [DaySummary], _ seconds: (DaySummary) -> Int) -> [ScatterPoint] {
+        days.compactMap { d in
+            guard let x = store.temp(d.avgOutdoor) else { return nil }
+            let secs = seconds(d)
+            return secs > 0 ? ScatterPoint(day: d, x: x, y: Dur.hours(secs)) : nil
+        }
+    }
+
+    private func linearFit(_ p: [(Double, Double)]) -> (a: Double, b: Double)? {
+        let n = Double(p.count)
+        let sx = p.reduce(0) { $0 + $1.0 }, sy = p.reduce(0) { $0 + $1.1 }
+        let sxx = p.reduce(0) { $0 + $1.0 * $1.0 }, sxy = p.reduce(0) { $0 + $1.0 * $1.1 }
+        let d = n * sxx - sx * sx
+        guard abs(d) > 0.0001 else { return nil }
+        let b = (n * sxy - sx * sy) / d
+        return (a: (sy - b * sx) / n, b: b)
+    }
+}

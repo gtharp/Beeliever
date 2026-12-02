@@ -1,0 +1,107 @@
+import Foundation
+
+struct APICall {
+    let resource: String
+    let method: String
+    var arguments: [String: Any] = [:]
+    let alias: String
+}
+
+enum BeestatError: LocalizedError {
+    case missingKey
+    case emptyResponse
+    case api(code: Int?, message: String)
+    case http(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .missingKey: return "Add your beestat API key in Settings."
+        case .emptyResponse: return "beestat returned nothing. Usually this means the API key is wrong."
+        case .api(let code, let message):
+            return code.map { "\(message) (\($0))" } ?? message
+        case .http(let status): return "beestat returned HTTP \(status)."
+        }
+    }
+}
+
+/// Talks to the beestat API (hosted at app.beestat.io/api/ or a self-hosted
+/// copy). Every request is a POST of JSON:
+/// `{ api_key, resource, method, arguments: "<json>" }` or
+/// `{ api_key, batch: "[{resource, method, arguments, alias}, ...]" }`.
+struct BeestatClient {
+    var baseURL: URL
+    var apiKey: String
+
+    /// The backend caps batch size; stay well under it.
+    static let maxBatch = 8
+
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 30
+        config.httpAdditionalHeaders = ["User-Agent": "Beeliever-macOS/1.0"]
+        return URLSession(configuration: config)
+    }()
+
+    func call(_ call: APICall) async throws -> JSON {
+        let body: [String: Any] = [
+            "api_key": apiKey,
+            "resource": call.resource,
+            "method": call.method,
+            "arguments": try Self.jsonString(call.arguments)
+        ]
+        let response = try await send(body)
+        return response
+    }
+
+    /// Runs calls in batches and returns results keyed by alias.
+    func batch(_ calls: [APICall]) async throws -> [String: JSON] {
+        var results: [String: JSON] = [:]
+        var index = 0
+        while index < calls.count {
+            let chunk = Array(calls[index..<min(index + Self.maxBatch, calls.count)])
+            index += Self.maxBatch
+            if chunk.count == 1 {
+                results[chunk[0].alias] = try await call(chunk[0])
+                continue
+            }
+            let items: [[String: Any]] = try chunk.map {
+                [
+                    "resource": $0.resource,
+                    "method": $0.method,
+                    "arguments": try Self.jsonString($0.arguments),
+                    "alias": $0.alias
+                ]
+            }
+            let data = try await send(["api_key": apiKey, "batch": try Self.jsonString(items)])
+            for (k, v) in data.object { results[k] = v }
+        }
+        return results
+    }
+
+    private func send(_ body: [String: Any]) async throws -> JSON {
+        guard !apiKey.trimmingCharacters(in: .whitespaces).isEmpty else { throw BeestatError.missingKey }
+        var request = URLRequest(url: baseURL)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await Self.session.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw BeestatError.http(http.statusCode)
+        }
+        guard !data.isEmpty else { throw BeestatError.emptyResponse }
+        let json = try JSONDecoder().decode(JSON.self, from: data)
+        if json["success"].bool == true {
+            return json["data"]
+        }
+        throw BeestatError.api(
+            code: json["data"]["error_code"].int,
+            message: json["data"]["error_message"].string ?? "Unknown beestat error"
+        )
+    }
+
+    private static func jsonString(_ value: Any) throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+        return String(decoding: data, as: UTF8.self)
+    }
+}
