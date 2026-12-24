@@ -1,5 +1,7 @@
 #!/bin/bash
-# Builds Beeliever.app into ./build. Pass --install to copy it to /Applications.
+# Builds Beeliever.app (Apple silicon only) into ./build.
+# Pass --install to copy it to /Applications. For a signed, notarized download,
+# use scripts/release.sh instead.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -14,12 +16,12 @@ else
 fi
 echo "Using SDK: ${SDK:-default}"
 
-SDKROOT="${SDK}" swift build -c release
+SDKROOT="${SDK}" swift build -c release --arch arm64
 
 APP="build/Beeliever.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/release/Beeliever "$APP/Contents/MacOS/Beeliever"
+cp "$(SDKROOT="${SDK}" swift build -c release --arch arm64 --show-bin-path)/Beeliever" "$APP/Contents/MacOS/Beeliever"
 
 if [ ! -f build/AppIcon.icns ]; then
   swift scripts/make_icon.swift build/AppIcon.iconset >/dev/null
@@ -42,6 +44,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSArchitecturePriority</key><array><string>arm64</string></array>
   <key>LSUIElement</key><true/>
   <key>NSHumanReadableCopyright</key><string>GPL-3.0. Data from beestat (beestat.io).</string>
 </dict>
