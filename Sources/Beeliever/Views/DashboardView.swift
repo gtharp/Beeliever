@@ -4,6 +4,7 @@ import AppKit
 struct DashboardView: View {
     @Environment(Store.self) private var store
     @Environment(Preferences.self) private var prefs
+    @Environment(UpdateChecker.self) private var updates
     /// Off when rendering a snapshot image (ScrollView doesn't render offscreen).
     var scrollable = true
 
@@ -13,6 +14,12 @@ struct DashboardView: View {
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
                 .padding(.bottom, 8)
+
+            if let version = updates.bannerVersion {
+                UpdateBanner(version: version)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 10)
+            }
 
             if store.snapshot.thermostat == nil && !prefs.hasKey && !prefs.demoMode {
                 OnboardingView().padding(14)
@@ -161,6 +168,40 @@ private struct FooterBar: View {
         .buttonStyle(.plain)
         .foregroundStyle(.secondary)
         .help(help)
+    }
+}
+
+private struct UpdateBanner: View {
+    @Environment(UpdateChecker.self) private var updates
+    var version: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "arrow.down.circle.fill").foregroundStyle(Theme.cool)
+            Text("Beeliever \(version) is available").font(.system(size: 11.5, weight: .medium))
+            Spacer(minLength: 0)
+            Button { NSWorkspace.shared.open(UpdateChecker.releasesPage) } label: {
+                Text("Download")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9).padding(.vertical, 3)
+                    .background(Capsule().fill(Theme.coolDeep))
+            }
+            .buttonStyle(.plain)
+            .help("Open the download page on GitHub")
+            Button { updates.dismissBanner() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("Hide until the next version")
+            .accessibilityLabel("Dismiss")
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 9).fill(Theme.cool.opacity(0.14)))
     }
 }
 

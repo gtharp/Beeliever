@@ -6,21 +6,24 @@ struct BeelieverApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var prefs: Preferences
     @State private var store: Store
+    @State private var updates: UpdateChecker
 
     init() {
         let prefs = Preferences()
         let store = Store(prefs: prefs)
+        let updates = UpdateChecker()
         _prefs = State(initialValue: prefs)
         _store = State(initialValue: store)
+        _updates = State(initialValue: updates)
 
         if let i = CommandLine.arguments.firstIndex(of: "--settings-snapshot"), i + 1 < CommandLine.arguments.count {
             let path = CommandLine.arguments[i + 1]
-            DispatchQueue.main.async { Snapshotter.writeSettings(store: store, prefs: prefs, to: path) }
+            DispatchQueue.main.async { Snapshotter.writeSettings(store: store, prefs: prefs, updates: updates, to: path) }
         } else if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count {
             let path = CommandLine.arguments[i + 1]
-            DispatchQueue.main.async { Snapshotter.write(store: store, prefs: prefs, to: path) }
+            DispatchQueue.main.async { Snapshotter.write(store: store, prefs: prefs, updates: updates, to: path) }
         } else {
-            DispatchQueue.main.async { store.start() }
+            DispatchQueue.main.async { store.start(); updates.start() }
         }
     }
 
@@ -29,6 +32,7 @@ struct BeelieverApp: App {
             DashboardView()
                 .environment(store)
                 .environment(prefs)
+                .environment(updates)
         } label: {
             MenuBarLabel(store: store, prefs: prefs)
         }
@@ -38,6 +42,7 @@ struct BeelieverApp: App {
             SettingsView()
                 .environment(store)
                 .environment(prefs)
+                .environment(updates)
         }
         .windowResizability(.contentMinSize)
     }
@@ -55,11 +60,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @MainActor
 enum Snapshotter {
     /// Renders each Settings tab in a real (offscreen) window, at the ideal size.
-    static func writeSettings(store: Store, prefs: Preferences, to path: String) {
+    static func writeSettings(store: Store, prefs: Preferences, updates: UpdateChecker, to path: String) {
         Task {
             await store.refresh()
-            for (tab, name) in ["connection", "display", "cost"].enumerated() {
-                let host = NSHostingView(rootView: SettingsView(tab: tab).environment(store).environment(prefs))
+            await updates.checkIfDue()
+            for (tab, name) in ["connection", "display", "cost", "updates"].enumerated() {
+                let host = NSHostingView(rootView: SettingsView(tab: tab).environment(store).environment(prefs).environment(updates))
                 let size = host.fittingSize
                 let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                                       styleMask: [.titled], backing: .buffered, defer: false)
@@ -80,13 +86,15 @@ enum Snapshotter {
         }
     }
 
-    static func write(store: Store, prefs: Preferences, to path: String) {
+    static func write(store: Store, prefs: Preferences, updates: UpdateChecker, to path: String) {
         Task {
             await store.refresh()
+            await updates.checkIfDue()
             for scheme in [ColorScheme.dark, .light] {
                 let view = DashboardView(scrollable: false)
                     .environment(store)
                     .environment(prefs)
+                    .environment(updates)
                     .background(scheme == .dark ? Color(white: 0.13) : Color(white: 0.95))
                     .environment(\.colorScheme, scheme)
                 let renderer = ImageRenderer(content: view)

@@ -40,10 +40,17 @@ Beeliever only displays information. It can't change your thermostat's settings.
 
 No key yet? Click **Try it with demo data** on the welcome screen.
 
+## Updates
+
+Once a week, Beeliever asks GitHub whether there's a newer version and shows a notice if there is. It never downloads or installs anything itself. You can also check by hand, or turn the weekly check off, in **Settings → Updates**.
+
+To update, download the new zip, quit Beeliever, then drag the new version into Applications and click **Replace**. Your API key and settings are kept. Version 1.0 doesn't have this check, so update it by hand.
+
 ## Privacy
 
 - Your API key is stored in your Mac's keychain. Treat it like a password.
-- The app sends requests only to the beestat server set in Settings (`app.beestat.io` by default).
+- The app sends your key and thermostat requests only to the beestat server set in Settings (`app.beestat.io` by default).
+- The weekly update check asks GitHub for the latest version number. It sends no key or thermostat data.
 - There is no analytics or tracking in the app. beestat's and ecobee's own privacy policies apply to their services.
 
 ## Notices
@@ -59,6 +66,7 @@ No key yet? Click **Try it with demo data** on the welcome screen.
 - **Connection:** API key (stored in your keychain), server URL, refresh interval, demo mode, open at login
 - **Display:** °F or °C, pill or monochrome menu bar, optional runtime and outdoor temperature in the menu bar
 - **Energy cost:** electricity $/kWh and AC kW draw; heat source (detected from the thermostat, or set by hand). A gas furnace is priced from its BTU input, $/ccf and blower kW; electric heat from its kW draw.
+- **Updates:** installed version, check for updates, weekly check on or off
 
 ## Using a self-hosted beestat
 

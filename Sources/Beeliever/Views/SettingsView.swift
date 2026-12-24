@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 struct SettingsView: View {
     @Environment(Store.self) private var store
@@ -12,6 +13,7 @@ struct SettingsView: View {
             ConnectionSettings().tabItem { Label("Connection", systemImage: "link") }.tag(0)
             DisplaySettings().tabItem { Label("Display", systemImage: "menubar.rectangle") }.tag(1)
             CostSettings().tabItem { Label("Energy cost", systemImage: "dollarsign.circle") }.tag(2)
+            UpdateSettings().tabItem { Label("Updates", systemImage: "arrow.down.circle") }.tag(3)
         }
         // Resizable; ideal size shows every tab without scrolling.
         .frame(minWidth: 460, idealWidth: 540, maxWidth: .infinity,
@@ -105,6 +107,46 @@ private struct DisplaySettings: View {
             Toggle("Show outdoor temperature in the menu bar", isOn: $prefs.showOutdoorInMenuBar)
         }
         .formStyle(.grouped)
+    }
+}
+
+private struct UpdateSettings: View {
+    @Environment(UpdateChecker.self) private var updates
+
+    var body: some View {
+        @Bindable var updates = updates
+        Form {
+            Section {
+                LabeledContent("Installed version", value: updates.currentVersion ?? "Development build")
+                HStack {
+                    Button(updates.status == .checking ? "Checking…" : "Check for updates") {
+                        Task { await updates.check() }
+                    }
+                    .disabled(updates.status == .checking)
+                    if let message { Text(message).font(.callout).foregroundStyle(.secondary) }
+                }
+                if let version = updates.available {
+                    LabeledContent("Version \(version) is available") {
+                        Button("Download from GitHub") { NSWorkspace.shared.open(UpdateChecker.releasesPage) }
+                    }
+                }
+                Toggle("Check once a week", isOn: $updates.automatic)
+            } footer: {
+                Text("To update, quit Beeliever, then drag the new version into Applications and click Replace. Your API key and settings are kept.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var message: String? {
+        switch updates.status {
+        case .failed: return "Couldn't reach GitHub. Try again later."
+        case .upToDate where updates.available == nil: return "You're up to date."
+        default: return nil
+        }
     }
 }
 
