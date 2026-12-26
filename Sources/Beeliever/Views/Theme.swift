@@ -1,5 +1,16 @@
 import SwiftUI
 
+private struct AppThemeKey: EnvironmentKey {
+    static let defaultValue: AppTheme = .ecobee
+}
+
+extension EnvironmentValues {
+    var appTheme: AppTheme {
+        get { self[AppThemeKey.self] }
+        set { self[AppThemeKey.self] = newValue }
+    }
+}
+
 enum Theme {
     static let cool = Color(red: 0.25, green: 0.70, blue: 1.00)
     static let coolDeep = Color(red: 0.16, green: 0.42, blue: 0.98)
@@ -11,7 +22,35 @@ enum Theme {
     static let indoor = Color.primary
     static let occupied = Color(red: 0.35, green: 0.85, blue: 0.45)
 
-    static func color(for activity: HVACActivity) -> Color {
+    /// Strict jet black + phosphor green + CRT amber palette for Matrix // Raw mode.
+    enum Matrix {
+        static let bg = Color.black
+        static let greenHi = Color(red: 0.0, green: 1.0, blue: 0.255)      // #00FF41
+        static let greenMid = Color(red: 0.0, green: 0.784, blue: 0.196)   // #00C832
+        static let greenDim = Color(red: 0.0, green: 0.431, blue: 0.106)   // #006E1B
+        static let greenFaint = Color(red: 0.0, green: 0.220, blue: 0.055) // #00380E
+        static let greenTrack = Color(red: 0.0, green: 0.141, blue: 0.035) // #002409
+
+        static let amberHi = Color(red: 1.0, green: 0.690, blue: 0.0)      // #FFB000
+        static let amberMid = Color(red: 0.800, green: 0.541, blue: 0.0)   // #CC8A00
+        static let amberDim = Color(red: 0.400, green: 0.271, blue: 0.0)   // #664500
+        static let amberFaint = Color(red: 0.200, green: 0.133, blue: 0.0) // #332200
+
+        static func formatNodeName(_ name: String) -> String {
+            name.uppercased()
+                .replacingOccurrences(of: " ", with: "_")
+        }
+    }
+
+    static func color(for activity: HVACActivity, theme: AppTheme = .ecobee) -> Color {
+        if theme == .matrix {
+            switch activity {
+            case .cooling: return Matrix.greenHi
+            case .heating, .auxHeat: return Matrix.amberHi
+            case .fan: return Matrix.greenMid
+            case .idle: return Matrix.greenDim
+            }
+        }
         switch activity {
         case .cooling: return cool
         case .heating: return heat
@@ -32,44 +71,69 @@ enum Theme {
     }
 }
 
-/// The rounded "glass" card every section sits in.
+/// The rounded "glass" card in Ecobee mode, or a borderless jet-black section in Matrix mode.
 struct Card<Content: View>: View {
+    @Environment(\.appTheme) private var theme
     var title: String?
+    var matrixTitle: String?
     var trailing: AnyView?
     @ViewBuilder var content: Content
 
-    init(_ title: String? = nil, trailing: AnyView? = nil, @ViewBuilder content: () -> Content) {
+    init(_ title: String? = nil, matrixTitle: String? = nil, trailing: AnyView? = nil, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.matrixTitle = matrixTitle
         self.trailing = trailing
         self.content = content()
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if title != nil || trailing != nil {
-                HStack(alignment: .firstTextBaseline) {
-                    if let title {
-                        Text(title.uppercased())
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .tracking(0.8)
-                            .foregroundStyle(.secondary)
+        if theme.isMatrix {
+            VStack(alignment: .leading, spacing: 8) {
+                let heading = matrixTitle ?? title
+                if heading != nil || trailing != nil {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let heading {
+                            Text("// \(heading.uppercased())")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .tracking(1.0)
+                                .foregroundStyle(Theme.Matrix.greenDim)
+                        }
+                        Spacer(minLength: 4)
+                        trailing
                     }
-                    Spacer(minLength: 4)
-                    trailing
                 }
+                content
             }
-            content
+            .padding(.vertical, 6)
+            .padding(.horizontal, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                if title != nil || trailing != nil {
+                    HStack(alignment: .firstTextBaseline) {
+                        if let title {
+                            Text(title.uppercased())
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .tracking(0.8)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 4)
+                        trailing
+                    }
+                }
+                content
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.primary.opacity(0.045))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
+            )
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.primary.opacity(0.045))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
-        )
     }
 }
 
@@ -91,20 +155,103 @@ struct Chip: View {
 }
 
 struct DeltaBadge: View {
+    @Environment(\.appTheme) private var theme
     var fraction: Double
     /// For runtime, up is "worse", so color it warm.
     var upIsBad = true
 
     var body: some View {
         let up = fraction >= 0
-        let color: Color = (up == upIsBad) ? Theme.heat : Theme.fan
-        HStack(spacing: 2) {
-            Image(systemName: up ? "arrow.up.right" : "arrow.down.right")
-            Text("\(Int((abs(fraction) * 100).rounded()))%")
+        let pct = Int((abs(fraction) * 100).rounded())
+        if theme.isMatrix {
+            let color: Color = (up == upIsBad) ? Theme.Matrix.amberHi : Theme.Matrix.greenHi
+            Text("\(up ? "+" : "-")\(pct)%")
+                .font(.system(size: 10, weight: .semibold, design: .monospaced).monospacedDigit())
+                .foregroundStyle(color)
+        } else {
+            let color: Color = (up == upIsBad) ? Theme.heat : Theme.fan
+            HStack(spacing: 2) {
+                Image(systemName: up ? "arrow.up.right" : "arrow.down.right")
+                Text("\(pct)%")
+            }
+            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+            .foregroundStyle(color)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(Capsule().fill(color.opacity(0.14)))
         }
-        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-        .foregroundStyle(color)
-        .padding(.horizontal, 6).padding(.vertical, 2)
-        .background(Capsule().fill(color.opacity(0.14)))
+    }
+}
+
+/// Crisp segmented block meter for Matrix // Raw duty-cycle & filter bars.
+struct MatrixBlockBar: View {
+    var fraction: Double
+    var segments: Int = 20
+    var activeColor: Color = Theme.Matrix.greenHi
+    var inactiveColor: Color = Theme.Matrix.greenFaint
+    var height: CGFloat = 9
+    var spacing: CGFloat = 2
+    var glow: Bool = true
+
+    var body: some View {
+        let clamped = max(0, min(fraction, 1))
+        let filled = clamped > 0 ? max(1, Int((clamped * Double(segments)).rounded())) : 0
+        HStack(spacing: spacing) {
+            ForEach(0..<segments, id: \.self) { i in
+                let isOn = i < filled
+                Rectangle()
+                    .fill(isOn ? activeColor : inactiveColor)
+                    .frame(height: height)
+                    .shadow(color: (isOn && glow) ? activeColor.opacity(0.45) : .clear, radius: 3)
+            }
+        }
+    }
+}
+
+/// Subtle CRT phosphor scanline texture overlaid on the Matrix popover.
+struct ScanlineOverlay: View {
+    var body: some View {
+        Canvas { ctx, size in
+            var y: CGFloat = 0
+            let lineColor = Theme.Matrix.greenHi.opacity(0.028)
+            while y < size.height {
+                ctx.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 1)), with: .color(lineColor))
+                y += 3
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Terminal block cursor shown next to the thermostat title in Matrix mode.
+struct MatrixCursor: View {
+    var animate = true
+    @State private var visible = true
+
+    var body: some View {
+        Rectangle()
+            .fill(Theme.Matrix.greenHi)
+            .frame(width: 7, height: 11)
+            .opacity(visible ? 1 : 0)
+            .onAppear {
+                guard animate else { return }
+                withAnimation(.easeInOut(duration: 0.01).delay(0.55).repeatForever(autoreverses: true)) {
+                    visible = false
+                }
+            }
+    }
+}
+
+/// Dotted terminal leader line for Matrix insight rows.
+struct MatrixDotLeader: View {
+    var body: some View {
+        Canvas { ctx, size in
+            var path = Path()
+            let y = size.height - 2
+            path.move(to: CGPoint(x: 0, y: y))
+            path.addLine(to: CGPoint(x: size.width, y: y))
+            ctx.stroke(path, with: .color(Theme.Matrix.greenFaint),
+                       style: StrokeStyle(lineWidth: 1, dash: [1, 3]))
+        }
+        .frame(minWidth: 10, maxWidth: .infinity, minHeight: 10, maxHeight: 10)
     }
 }

@@ -1,25 +1,121 @@
 import SwiftUI
 
-/// Apple Watch–style rings: share of today each piece of equipment has run.
+/// Apple Watch–style rings in Ecobee mode; segmented phosphor duty-cycle meters in Matrix mode.
 struct RingsCard: View {
     @Environment(Store.self) private var store
+    @Environment(\.appTheme) private var theme
     @State private var appeared = false
 
     var body: some View {
         let s = store.stats
+        if theme.isMatrix {
+            matrixBody(s)
+        } else {
+            ecobeeBody(s)
+        }
+    }
+
+    private func matrixBody(_ s: Stats) -> some View {
+        Card(
+            matrixTitle: "TODAY_DUTY",
+            trailing: AnyView(
+                Text("TOTAL \(Dur.short(s.todayConditioning).uppercased()) // \(Dur.short(s.elapsedToday).uppercased())")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced).monospacedDigit())
+                    .foregroundStyle(Theme.Matrix.greenMid)
+            )
+        ) {
+            VStack(spacing: 7) {
+                matrixMeterRow(
+                    label: "COOL",
+                    fraction: s.dutyCycleCool,
+                    seconds: s.todayCool,
+                    labelColor: Theme.Matrix.greenHi,
+                    barColor: Theme.Matrix.greenHi,
+                    trackColor: Theme.Matrix.greenFaint,
+                    valueColor: s.todayCool > 0 ? Theme.Matrix.greenHi : Theme.Matrix.greenDim,
+                    pctColor: Theme.Matrix.greenDim,
+                    glow: true
+                )
+                matrixMeterRow(
+                    label: "HEAT",
+                    fraction: s.dutyCycleHeat,
+                    seconds: s.todayHeat + s.todayAux,
+                    labelColor: Theme.Matrix.amberHi,
+                    barColor: Theme.Matrix.amberHi,
+                    trackColor: Theme.Matrix.amberFaint,
+                    valueColor: (s.todayHeat + s.todayAux) > 0 ? Theme.Matrix.amberHi : Theme.Matrix.amberDim,
+                    pctColor: Theme.Matrix.amberDim,
+                    glow: true
+                )
+                matrixMeterRow(
+                    label: "FAN",
+                    fraction: s.dutyCycleFan,
+                    seconds: s.todayFan,
+                    labelColor: Theme.Matrix.greenMid,
+                    barColor: Theme.Matrix.greenMid,
+                    trackColor: Theme.Matrix.greenFaint,
+                    valueColor: s.todayFan > 0 ? Theme.Matrix.greenMid : Theme.Matrix.greenDim,
+                    pctColor: Theme.Matrix.greenDim,
+                    glow: false
+                )
+            }
+        }
+    }
+
+    private func matrixMeterRow(
+        label: String,
+        fraction: Double,
+        seconds: Int,
+        labelColor: Color,
+        barColor: Color,
+        trackColor: Color,
+        valueColor: Color,
+        pctColor: Color,
+        glow: Bool
+    ) -> some View {
+        let pct = Int((fraction * 100).rounded())
+        return HStack(spacing: 8) {
+            Text(label)
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(labelColor)
+                .frame(width: 38, alignment: .leading)
+
+            MatrixBlockBar(
+                fraction: fraction,
+                segments: 20,
+                activeColor: barColor,
+                inactiveColor: trackColor,
+                height: 9,
+                spacing: 2,
+                glow: glow
+            )
+
+            Text(Dur.short(seconds))
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced).monospacedDigit())
+                .foregroundStyle(valueColor)
+                .frame(width: 42, alignment: .trailing)
+
+            Text(String(format: "%02d%%", pct))
+                .font(.system(size: 10, design: .monospaced).monospacedDigit())
+                .foregroundStyle(pctColor)
+                .frame(width: 28, alignment: .trailing)
+        }
+    }
+
+    private func ecobeeBody(_ s: Stats) -> some View {
         let rings: [(String, Color, Double, Int)] = [
             ("Cooling", Theme.cool, s.dutyCycleCool, s.todayCool),
             ("Heating", Theme.heat, s.dutyCycleHeat, s.todayHeat + s.todayAux),
             ("Fan", Theme.fan, s.dutyCycleFan, s.todayFan)
         ]
 
-        Card("Today",
-             trailing: s.vsYesterday.map { v in
-                 AnyView(HStack(spacing: 4) {
-                     DeltaBadge(fraction: v)
-                     Text("vs. this time yesterday").font(.system(size: 10.5)).foregroundStyle(.secondary)
-                 })
-             }) {
+        return Card("Today",
+                    trailing: s.vsYesterday.map { v in
+                        AnyView(HStack(spacing: 4) {
+                            DeltaBadge(fraction: v)
+                            Text("vs. this time yesterday").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                        })
+                    }) {
             HStack(spacing: 16) {
                 ZStack {
                     ForEach(Array(rings.enumerated()), id: \.offset) { i, ring in

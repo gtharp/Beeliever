@@ -4,24 +4,63 @@ import Charts
 enum HistoryRange: String, CaseIterable, Identifiable {
     case day = "24 Hours", week = "7 Days", month = "30 Days"
     var id: String { rawValue }
+    var shortLabel: String {
+        switch self {
+        case .day: return "24H"
+        case .week: return "7D"
+        case .month: return "30D"
+        }
+    }
 }
 
 struct HistoryCard: View {
     @Environment(Store.self) private var store
+    @Environment(\.appTheme) private var theme
     @State private var range: HistoryRange = .day
 
     var body: some View {
-        Card {
-            Picker("", selection: $range) {
-                ForEach(HistoryRange.allCases) { Text($0.rawValue).tag($0) }
+        if theme.isMatrix {
+            Card(
+                matrixTitle: "HISTORY",
+                trailing: AnyView(
+                    HStack(spacing: 8) {
+                        ForEach(HistoryRange.allCases) { item in
+                            let active = range == item
+                            Button {
+                                range = item
+                            } label: {
+                                Text(item.shortLabel)
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .tracking(0.6)
+                                    .foregroundStyle(active ? Color.black : Theme.Matrix.greenDim)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(active ? Theme.Matrix.greenHi : Color.clear)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                )
+            ) {
+                switch range {
+                case .day: DayChart()
+                case .week: WeekChart()
+                case .month: MonthChart()
+                }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+        } else {
+            Card {
+                Picker("", selection: $range) {
+                    ForEach(HistoryRange.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
 
-            switch range {
-            case .day: DayChart()
-            case .week: WeekChart()
-            case .month: MonthChart()
+                switch range {
+                case .day: DayChart()
+                case .week: WeekChart()
+                case .month: MonthChart()
+                }
             }
         }
     }
@@ -31,12 +70,14 @@ struct HistoryCard: View {
 
 private struct DayChart: View {
     @Environment(Store.self) private var store
+    @Environment(\.appTheme) private var theme
     /// Raw hover position; changes on every mouse move, so the body never reads it.
     @State private var hover: Date?
     /// Timestamp of the 5-minute sample nearest the pointer; changes only when that sample does.
     @State private var pickedDate: Date?
 
     var body: some View {
+        let isMatrix = theme.isMatrix
         let cutoff = Date().addingTimeInterval(-24 * 3600)
         let samples = store.snapshot.runtime.filter { $0.date >= cutoff }
         let temps = samples.flatMap {
@@ -48,60 +89,68 @@ private struct DayChart: View {
         let active = samples.filter { $0.anyConditioning > 0 }
         let pick = pickedDate.flatMap { d in samples.first { $0.date == d } }
 
+        let indoorColor: Color = isMatrix ? Theme.Matrix.greenHi : .primary
+        let outdoorColor: Color = isMatrix ? Theme.Matrix.amberHi : Theme.outdoor
+        let coolSpColor: Color = isMatrix ? Theme.Matrix.greenDim : Theme.cool.opacity(0.8)
+        let heatSpColor: Color = isMatrix ? Theme.Matrix.amberMid : Theme.heat.opacity(0.8)
+        let gridColor: Color = isMatrix ? Theme.Matrix.greenFaint : Color.primary.opacity(0.06)
+
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 12) {
-                legend("Indoor", .primary)
-                legend("Outdoor", Theme.outdoor, dashed: true)
-                if anyHeat { legend("Heat to", Theme.heat.opacity(0.8), dashed: true) }
-                if anyCool { legend("Cool to", Theme.cool.opacity(0.8), dashed: true) }
+            HStack(spacing: isMatrix ? 10 : 12) {
+                legend(isMatrix ? "INDOOR" : "Indoor", indoorColor)
+                legend(isMatrix ? "EXT" : "Outdoor", outdoorColor, dashed: true)
+                if anyHeat { legend(isMatrix ? "HEAT_SP" : "Heat to", heatSpColor, dashed: true) }
+                if anyCool { legend(isMatrix ? "COOL_SP" : "Cool to", coolSpColor, dashed: true) }
                 HStack(spacing: 4) {
-                    RoundedRectangle(cornerRadius: 2).fill(Theme.cool.opacity(0.25)).frame(width: 10, height: 8)
-                    Text("Running")
+                    RoundedRectangle(cornerRadius: isMatrix ? 0 : 2)
+                        .fill((isMatrix ? Theme.Matrix.greenHi : Theme.cool).opacity(0.28))
+                        .frame(width: 10, height: 8)
+                    Text(isMatrix ? "RUN" : "Running")
                 }
             }
-            .font(.system(size: 10))
-            .foregroundStyle(.secondary)
+            .font(isMatrix ? .system(size: 9.5, design: .monospaced) : .system(size: 10))
+            .foregroundStyle(isMatrix ? Theme.Matrix.greenDim : .secondary)
 
             Chart {
                 ForEach(active) { r in
                     RectangleMark(xStart: .value("t", r.date), xEnd: .value("t", r.date.addingTimeInterval(300)))
-                        .foregroundStyle(Theme.color(for: r.dominantActivity).opacity(0.22))
+                        .foregroundStyle(Theme.color(for: r.dominantActivity, theme: theme).opacity(isMatrix ? 0.14 : 0.22))
                 }
                 ForEach(samples) { r in
                     if let v = store.temp(r.outdoorTemperature) {
                         LineMark(x: .value("Time", r.date), y: .value("Temp", v), series: .value("s", "Outdoor"))
-                            .foregroundStyle(Theme.outdoor)
+                            .foregroundStyle(outdoorColor)
                             .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
                             .interpolationMethod(.catmullRom)
                     }
                     if let v = store.temp(r.setpointCool), showsCool(r) {
                         LineMark(x: .value("Time", r.date), y: .value("Temp", v), series: .value("s", "Cool setpoint"))
-                            .foregroundStyle(Theme.cool.opacity(0.8))
+                            .foregroundStyle(coolSpColor)
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
                             .interpolationMethod(.stepEnd)
                     }
                     if let v = store.temp(r.setpointHeat), showsHeat(r) {
                         LineMark(x: .value("Time", r.date), y: .value("Temp", v), series: .value("s", "Heat setpoint"))
-                            .foregroundStyle(Theme.heat.opacity(0.8))
+                            .foregroundStyle(heatSpColor)
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
                             .interpolationMethod(.stepEnd)
                     }
                     if let v = store.temp(r.indoorTemperature) {
                         LineMark(x: .value("Time", r.date), y: .value("Temp", v), series: .value("s", "Indoor"))
-                            .foregroundStyle(Color.primary)
+                            .foregroundStyle(indoorColor)
                             .lineStyle(StrokeStyle(lineWidth: 2))
                             .interpolationMethod(.catmullRom)
                     }
                 }
                 if let pick {
                     RuleMark(x: .value("Selected", pick.date))
-                        .foregroundStyle(Color.primary.opacity(0.35))
+                        .foregroundStyle(isMatrix ? Theme.Matrix.greenMid : Color.primary.opacity(0.35))
                         .annotation(position: .top, spacing: 0, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
-                            DayTooltip(store: store, sample: pick)
+                            DayTooltip(store: store, sample: pick, theme: theme)
                         }
                     if let v = store.temp(pick.indoorTemperature) {
                         PointMark(x: .value("Time", pick.date), y: .value("Temp", v))
-                            .foregroundStyle(Color.primary).symbolSize(40)
+                            .foregroundStyle(indoorColor).symbolSize(40)
                     }
                 }
             }
@@ -115,19 +164,33 @@ private struct DayChart: View {
             }
             .chartXAxis {
                 AxisMarks(preset: .aligned, values: .stride(by: .hour, count: 6)) { _ in
-                    AxisGridLine().foregroundStyle(Color.primary.opacity(0.06))
-                    AxisValueLabel(format: .dateTime.hour())
+                    AxisGridLine(stroke: isMatrix ? StrokeStyle(lineWidth: 0.75, dash: [1, 4]) : StrokeStyle(lineWidth: 0.5))
+                        .foregroundStyle(gridColor)
+                    if isMatrix {
+                        AxisValueLabel(format: .dateTime.hour())
+                            .font(.system(size: 8.5, design: .monospaced))
+                            .foregroundStyle(Theme.Matrix.greenDim)
+                    } else {
+                        AxisValueLabel(format: .dateTime.hour())
+                    }
                 }
             }
             .chartYAxis {
                 AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { v in
-                    AxisGridLine().foregroundStyle(Color.primary.opacity(0.06))
-                    AxisValueLabel { if let d = v.as(Double.self) { Text("\(Int(d))°") } }
+                    AxisGridLine(stroke: isMatrix ? StrokeStyle(lineWidth: 0.75, dash: [1, 4]) : StrokeStyle(lineWidth: 0.5))
+                        .foregroundStyle(gridColor)
+                    AxisValueLabel {
+                        if let d = v.as(Double.self) {
+                            Text("\(Int(d))°")
+                                .font(isMatrix ? .system(size: 8.5, design: .monospaced) : .system(size: 9.5))
+                                .foregroundStyle(isMatrix ? Theme.Matrix.greenDim : .secondary)
+                        }
+                    }
                 }
             }
             .frame(height: 170)
 
-            ActivityStrip(samples: samples)
+            ActivityStrip(samples: samples, theme: theme)
                 .frame(height: 10)
                 .padding(.trailing, 26)
         }
@@ -148,34 +211,56 @@ private struct DayChart: View {
 }
 
 /// Rendered inside a Charts annotation, which doesn't carry the app's custom
-/// environment (reading @Environment(Store.self) there crashes), so the store is passed in.
+/// environment (reading @Environment(Store.self) there crashes), so the store and theme are passed in.
 private struct DayTooltip: View {
     var store: Store
     var sample: RuntimeSample
+    var theme: AppTheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(sample.date, format: .dateTime.weekday(.abbreviated).hour().minute())
-                .font(.system(size: 10, weight: .semibold))
-            HStack(spacing: 8) {
-                Text("In \(store.tempString(sample.indoorTemperature, decimals: 1))")
-                Text("Out \(store.tempString(sample.outdoorTemperature))").foregroundStyle(Theme.outdoor)
+        if theme.isMatrix {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(sample.date, format: .dateTime.weekday(.abbreviated).hour().minute())
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(Theme.Matrix.greenMid)
+                HStack(spacing: 8) {
+                    Text("IN \(store.tempString(sample.indoorTemperature, decimals: 1))")
+                        .foregroundStyle(Theme.Matrix.greenHi)
+                    Text("EXT \(store.tempString(sample.outdoorTemperature))")
+                        .foregroundStyle(Theme.Matrix.amberHi)
+                }
+                Text((sample.dominantActivity.label + (sample.climate.map { " · \($0)" } ?? "")).uppercased())
+                    .foregroundStyle(Theme.color(for: sample.dominantActivity, theme: .matrix))
             }
-            Text(sample.dominantActivity.label + (sample.climate.map { " · \($0)" } ?? ""))
-                .foregroundStyle(Theme.color(for: sample.dominantActivity))
+            .font(.system(size: 9.5, design: .monospaced).monospacedDigit())
+            .padding(6)
+            .background(Color.black)
+        } else {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(sample.date, format: .dateTime.weekday(.abbreviated).hour().minute())
+                    .font(.system(size: 10, weight: .semibold))
+                HStack(spacing: 8) {
+                    Text("In \(store.tempString(sample.indoorTemperature, decimals: 1))")
+                    Text("Out \(store.tempString(sample.outdoorTemperature))").foregroundStyle(Theme.outdoor)
+                }
+                Text(sample.dominantActivity.label + (sample.climate.map { " · \($0)" } ?? ""))
+                    .foregroundStyle(Theme.color(for: sample.dominantActivity))
+            }
+            .font(.system(size: 10).monospacedDigit())
+            .padding(6)
+            .background(RoundedRectangle(cornerRadius: 7).fill(.regularMaterial))
+            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.primary.opacity(0.1)))
         }
-        .font(.system(size: 10).monospacedDigit())
-        .padding(6)
-        .background(RoundedRectangle(cornerRadius: 7).fill(.regularMaterial))
-        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.primary.opacity(0.1)))
     }
 }
 
 /// A thin barcode of every 5-minute interval, colored by what was running.
 private struct ActivityStrip: View {
     var samples: [RuntimeSample]
+    var theme: AppTheme
 
     var body: some View {
+        let isMatrix = theme.isMatrix
         Canvas { ctx, size in
             guard let first = samples.first?.date else { return }
             let span = max(1, Date().timeIntervalSince(first))
@@ -183,12 +268,17 @@ private struct ActivityStrip: View {
                 let x = s.date.timeIntervalSince(first) / span * size.width
                 let w = max(1, 300 / span * size.width)
                 let intensity = Double(max(s.anyConditioning, s.fan)) / 300
-                ctx.fill(Path(roundedRect: CGRect(x: x, y: 0, width: w + 0.4, height: size.height), cornerRadius: 1),
-                         with: .color(Theme.color(for: s.dominantActivity).opacity(0.35 + 0.65 * intensity)))
+                let rect = CGRect(x: x, y: 0, width: w + 0.4, height: size.height)
+                let path = isMatrix ? Path(rect) : Path(roundedRect: rect, cornerRadius: 1)
+                ctx.fill(path,
+                         with: .color(Theme.color(for: s.dominantActivity, theme: theme).opacity(0.35 + 0.65 * intensity)))
             }
         }
-        .background(RoundedRectangle(cornerRadius: 3).fill(Color.primary.opacity(0.06)))
-        .clipShape(RoundedRectangle(cornerRadius: 3))
+        .background(
+            RoundedRectangle(cornerRadius: isMatrix ? 0 : 3)
+                .fill(isMatrix ? Theme.Matrix.greenTrack : Color.primary.opacity(0.06))
+        )
+        .clipShape(RoundedRectangle(cornerRadius: isMatrix ? 0 : 3))
     }
 }
 
@@ -209,47 +299,63 @@ private func bars(_ days: [DaySummary]) -> [RuntimeBar] {
     }.filter { $0.hours > 0 }
 }
 
-private let kindColors: KeyValuePairs<String, Color> = ["Cooling": Theme.cool, "Heating": Theme.heat, "Aux heat": Theme.aux]
+private let ecobeeKindColors: KeyValuePairs<String, Color> = ["Cooling": Theme.cool, "Heating": Theme.heat, "Aux heat": Theme.aux]
+private let matrixKindColors: KeyValuePairs<String, Color> = ["Cooling": Theme.Matrix.greenHi, "Heating": Theme.Matrix.amberHi, "Aux heat": Theme.Matrix.amberMid]
 
 private struct WeekChart: View {
     @Environment(Store.self) private var store
+    @Environment(\.appTheme) private var theme
     /// Raw hover position; changes on every mouse move, so the body never reads it.
     @State private var hover: Date?
     /// The hovered day; only changes when the pointer crosses into another day.
     @State private var pickedDay: String?
 
     var body: some View {
+        let isMatrix = theme.isMatrix
         let s = store.stats
         let week = s.week
         let pickDay = pickedDay.flatMap { key in week.first { $0.dateString == key } }
         let highs = Dictionary(week.compactMap { d in d.maxOutdoor.map { (d.dateString, $0) } },
                                uniquingKeysWith: { a, _ in a })
         let fmt = Fmt.ymd(in: s.calendar.timeZone)
+        let gridColor: Color = isMatrix ? Theme.Matrix.greenFaint : Color.primary.opacity(0.06)
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(Dur.short(s.weekConditioning))
-                    .font(.system(size: 22, weight: .semibold, design: .rounded).monospacedDigit())
-                Text("this week").font(.system(size: 11)).foregroundStyle(.secondary)
+                    .font(isMatrix
+                          ? .system(size: 18, weight: .bold, design: .monospaced).monospacedDigit()
+                          : .system(size: 22, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(isMatrix ? (s.coolingSeason ? Theme.Matrix.greenHi : Theme.Matrix.amberHi) : .primary)
+                Text(isMatrix ? "7D TOTAL" : "this week")
+                    .font(isMatrix ? .system(size: 9.5, design: .monospaced) : .system(size: 11))
+                    .foregroundStyle(isMatrix ? Theme.Matrix.greenDim : .secondary)
                 if let v = s.vsLastWeek { DeltaBadge(fraction: v) }
                 Spacer()
-                Text(String(format: "≈ $%.2f", s.costWeek))
-                    .font(.system(size: 12, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.secondary)
+                Text(String(format: isMatrix ? "EST $%.2f" : "≈ $%.2f", s.costWeek))
+                    .font(isMatrix ? .system(size: 11, weight: .semibold, design: .monospaced).monospacedDigit()
+                                   : .system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(isMatrix ? Theme.Matrix.amberHi : .secondary)
             }
 
             Chart(bars(week)) { b in
                 BarMark(x: .value("Day", b.day.date, unit: .day), y: .value("Hours", b.hours))
                     .foregroundStyle(by: .value("Kind", b.kind))
-                    .cornerRadius(4)
+                    .cornerRadius(isMatrix ? 0 : 4)
                     .opacity(pickDay == nil || pickDay?.dateString == b.day.dateString ? 1 : 0.4)
             }
-            .chartForegroundStyleScale(kindColors)
+            .chartForegroundStyleScale(isMatrix ? matrixKindColors : ecobeeKindColors)
             .chartLegend(.hidden)
             .chartXSelection(value: $hover)
             .chartXAxis {
                 AxisMarks(values: .stride(by: .day)) { _ in
-                    AxisValueLabel(format: .dateTime.weekday(.narrow), centered: true)
+                    if isMatrix {
+                        AxisValueLabel(format: .dateTime.weekday(.narrow), centered: true)
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(Theme.Matrix.greenDim)
+                    } else {
+                        AxisValueLabel(format: .dateTime.weekday(.narrow), centered: true)
+                    }
                 }
             }
             // Outdoor highs under the weekday labels. An overlay (not annotations,
@@ -262,8 +368,10 @@ private struct WeekChart: View {
                             if let hi = highs[d.dateString],
                                let x = proxy.position(forX: d.date.addingTimeInterval(12 * 3600)) {
                                 Text(store.tempString(hi))
-                                    .font(.system(size: 9.5, weight: .medium).monospacedDigit())
-                                    .foregroundStyle(Theme.outdoor)
+                                    .font(isMatrix
+                                          ? .system(size: 9, weight: .medium, design: .monospaced).monospacedDigit()
+                                          : .system(size: 9.5, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(isMatrix ? Theme.Matrix.amberHi : Theme.outdoor)
                                     .fixedSize()
                                     .position(x: plot.minX + x, y: plot.maxY + 26)
                             }
@@ -274,8 +382,15 @@ private struct WeekChart: View {
             }
             .chartYAxis {
                 AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { v in
-                    AxisGridLine().foregroundStyle(Color.primary.opacity(0.06))
-                    AxisValueLabel { if let h = v.as(Double.self) { Text("\(Int(h))h") } }
+                    AxisGridLine(stroke: isMatrix ? StrokeStyle(lineWidth: 0.75, dash: [1, 4]) : StrokeStyle(lineWidth: 0.5))
+                        .foregroundStyle(gridColor)
+                    AxisValueLabel {
+                        if let h = v.as(Double.self) {
+                            Text("\(Int(h))h")
+                                .font(isMatrix ? .system(size: 8.5, design: .monospaced) : .system(size: 9.5))
+                                .foregroundStyle(isMatrix ? Theme.Matrix.greenDim : .secondary)
+                        }
+                    }
                 }
             }
             .frame(height: 160)
@@ -290,8 +405,11 @@ private struct WeekChart: View {
                 if let d = pickDay {
                     DayDetail(day: d)
                 } else {
-                    Text("Bars show hours of heating or cooling. The yellow number under each day is the outdoor high. Hover a day for details.")
-                        .font(.system(size: 10)).foregroundStyle(.tertiary)
+                    Text(isMatrix
+                         ? "BARS=RUNTIME HRS · AMBER=OUTDOOR HIGH · HOVER FOR DETAIL"
+                         : "Bars show hours of heating or cooling. The yellow number under each day is the outdoor high. Hover a day for details.")
+                        .font(isMatrix ? .system(size: 9.5, design: .monospaced) : .system(size: 10))
+                        .foregroundStyle(isMatrix ? AnyShapeStyle(Theme.Matrix.greenDim) : AnyShapeStyle(.tertiary))
                 }
             }
             .lineLimit(2)
@@ -302,19 +420,33 @@ private struct WeekChart: View {
 
 private struct DayDetail: View {
     @Environment(Store.self) private var store
+    @Environment(\.appTheme) private var theme
     var day: DaySummary
 
     var body: some View {
-        HStack(spacing: 10) {
-            Text(day.date, format: .dateTime.weekday(.wide).month(.abbreviated).day())
-                .font(.system(size: 11, weight: .semibold))
-            if day.cool > 0 { Label(Dur.short(day.cool), systemImage: "snowflake").foregroundStyle(Theme.cool) }
-            if day.heat + day.aux > 0 { Label(Dur.short(day.heat + day.aux), systemImage: "flame.fill").foregroundStyle(Theme.heat) }
-            Label(Dur.short(day.fan), systemImage: "fan.fill").foregroundStyle(Theme.fan)
-            if let a = day.avgOutdoor { Text("avg \(store.tempString(a)) out").foregroundStyle(.secondary) }
+        if theme.isMatrix {
+            HStack(spacing: 8) {
+                Text(day.date, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day())
+                    .fontWeight(.bold)
+                    .foregroundStyle(Theme.Matrix.greenHi)
+                if day.cool > 0 { Text("C:\(Dur.short(day.cool))").foregroundStyle(Theme.Matrix.greenHi) }
+                if day.heat + day.aux > 0 { Text("H:\(Dur.short(day.heat + day.aux))").foregroundStyle(Theme.Matrix.amberHi) }
+                Text("F:\(Dur.short(day.fan))").foregroundStyle(Theme.Matrix.greenMid)
+                if let a = day.avgOutdoor { Text("EXT \(store.tempString(a))").foregroundStyle(Theme.Matrix.amberMid) }
+            }
+            .font(.system(size: 10, design: .monospaced).monospacedDigit())
+        } else {
+            HStack(spacing: 10) {
+                Text(day.date, format: .dateTime.weekday(.wide).month(.abbreviated).day())
+                    .font(.system(size: 11, weight: .semibold))
+                if day.cool > 0 { Label(Dur.short(day.cool), systemImage: "snowflake").foregroundStyle(Theme.cool) }
+                if day.heat + day.aux > 0 { Label(Dur.short(day.heat + day.aux), systemImage: "flame.fill").foregroundStyle(Theme.heat) }
+                Label(Dur.short(day.fan), systemImage: "fan.fill").foregroundStyle(Theme.fan)
+                if let a = day.avgOutdoor { Text("avg \(store.tempString(a)) out").foregroundStyle(.secondary) }
+            }
+            .font(.system(size: 10.5).monospacedDigit())
+            .labelStyle(TightLabel())
         }
-        .font(.system(size: 10.5).monospacedDigit())
-        .labelStyle(TightLabel())
     }
 }
 
@@ -322,36 +454,45 @@ private struct DayDetail: View {
 
 private struct MonthChart: View {
     @Environment(Store.self) private var store
+    @Environment(\.appTheme) private var theme
     /// Raw hover position; changes on every mouse move, so the body never reads it.
     @State private var hover: Date?
     /// The hovered day; only changes when the pointer crosses into another day.
     @State private var pickedDay: String?
 
     var body: some View {
+        let isMatrix = theme.isMatrix
         let s = store.stats
         let month = s.month
         let pickDay = pickedDay.flatMap { key in month.first { $0.dateString == key } }
         let fmt = Fmt.ymd(in: s.calendar.timeZone)
         let total = month.reduce(0) { $0 + $1.cool + $1.heat + $1.aux }
+        let gridColor: Color = isMatrix ? Theme.Matrix.greenFaint : Color.primary.opacity(0.06)
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(Dur.short(total))
-                    .font(.system(size: 22, weight: .semibold, design: .rounded).monospacedDigit())
-                Text("in 30 days").font(.system(size: 11)).foregroundStyle(.secondary)
+                    .font(isMatrix
+                          ? .system(size: 18, weight: .bold, design: .monospaced).monospacedDigit()
+                          : .system(size: 22, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(isMatrix ? (s.coolingSeason ? Theme.Matrix.greenHi : Theme.Matrix.amberHi) : .primary)
+                Text(isMatrix ? "30D TOTAL" : "in 30 days")
+                    .font(isMatrix ? .system(size: 9.5, design: .monospaced) : .system(size: 11))
+                    .foregroundStyle(isMatrix ? Theme.Matrix.greenDim : .secondary)
                 Spacer()
-                Text(String(format: "≈ $%.0f", s.costMonth))
-                    .font(.system(size: 12, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.secondary)
+                Text(String(format: isMatrix ? "EST $%.0f" : "≈ $%.0f", s.costMonth))
+                    .font(isMatrix ? .system(size: 11, weight: .semibold, design: .monospaced).monospacedDigit()
+                                   : .system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(isMatrix ? Theme.Matrix.amberHi : .secondary)
             }
 
             Chart(bars(month)) { b in
                 BarMark(x: .value("Day", b.day.date, unit: .day), y: .value("Hours", b.hours))
                     .foregroundStyle(by: .value("Kind", b.kind))
-                    .cornerRadius(2)
+                    .cornerRadius(isMatrix ? 0 : 2)
                     .opacity(pickDay == nil || pickDay?.dateString == b.day.dateString ? 1 : 0.4)
             }
-            .chartForegroundStyleScale(kindColors)
+            .chartForegroundStyleScale(isMatrix ? matrixKindColors : ecobeeKindColors)
             .chartLegend(.hidden)
             .chartXSelection(value: $hover)
             .onChange(of: hover) { _, d in
@@ -360,13 +501,26 @@ private struct MonthChart: View {
             }
             .chartXAxis {
                 AxisMarks(preset: .aligned, values: .stride(by: .day, count: 7)) { _ in
-                    AxisValueLabel(format: .dateTime.month(.abbreviated).day())
+                    if isMatrix {
+                        AxisValueLabel(format: .dateTime.month(.abbreviated).day())
+                            .font(.system(size: 8.5, design: .monospaced))
+                            .foregroundStyle(Theme.Matrix.greenDim)
+                    } else {
+                        AxisValueLabel(format: .dateTime.month(.abbreviated).day())
+                    }
                 }
             }
             .chartYAxis {
                 AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { v in
-                    AxisGridLine().foregroundStyle(Color.primary.opacity(0.06))
-                    AxisValueLabel { if let h = v.as(Double.self) { Text("\(Int(h))h") } }
+                    AxisGridLine(stroke: isMatrix ? StrokeStyle(lineWidth: 0.75, dash: [1, 4]) : StrokeStyle(lineWidth: 0.5))
+                        .foregroundStyle(gridColor)
+                    AxisValueLabel {
+                        if let h = v.as(Double.self) {
+                            Text("\(Int(h))h")
+                                .font(isMatrix ? .system(size: 8.5, design: .monospaced) : .system(size: 9.5))
+                                .foregroundStyle(isMatrix ? Theme.Matrix.greenDim : .secondary)
+                        }
+                    }
                 }
             }
             .frame(height: 120)
@@ -385,6 +539,7 @@ private struct MonthChart: View {
 enum ScatterMode: String, CaseIterable, Identifiable {
     case cooling = "Cooling", heating = "Heating"
     var id: String { rawValue }
+    var shortLabel: String { self == .cooling ? "COOL" : "HEAT" }
 }
 
 private struct ScatterPoint: Identifiable {
@@ -396,12 +551,9 @@ private struct ScatterPoint: Identifiable {
 
 /// beestat's signature insight: how much harder the system works as it gets
 /// hotter (or colder) outside, with a fitted trend line.
-///
-/// Shows cooling or heating, whichever ran. When both ran on a few days in the
-/// last 30, a small switch picks between them (starting on this week's season).
-/// Hidden entirely when neither ran.
 private struct WeatherScatter: View {
     @Environment(Store.self) private var store
+    @Environment(\.appTheme) private var theme
     /// nil = follow the season automatically.
     @State private var choice: ScatterMode?
     /// Day under the pointer; changes only when the nearest dot changes.
@@ -410,6 +562,7 @@ private struct WeatherScatter: View {
     private static let minDaysForSwitch = 3
 
     var body: some View {
+        let isMatrix = theme.isMatrix
         let s = store.stats
         let days = Array(s.month.dropLast())   // full days only
         let coolPoints = points(days) { $0.cool }
@@ -421,35 +574,70 @@ private struct WeatherScatter: View {
         let pts = mode == .cooling ? coolPoints : heatPoints
 
         if !coolPoints.isEmpty || !heatPoints.isEmpty {
-            Divider().opacity(0.5)
+            if !isMatrix {
+                Divider().opacity(0.5)
+            }
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text(mode == .cooling ? "COOLING VS. OUTDOOR TEMP" : "HEATING VS. OUTDOOR TEMP")
-                        .font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundStyle(.secondary)
+                    Text(isMatrix
+                         ? (mode == .cooling ? "// COOLING_VS_EXT" : "// HEATING_VS_EXT")
+                         : (mode == .cooling ? "COOLING VS. OUTDOOR TEMP" : "HEATING VS. OUTDOOR TEMP"))
+                        .font(isMatrix ? .system(size: 10, weight: .semibold, design: .monospaced)
+                                       : .system(size: 10.5, weight: .semibold))
+                        .tracking(0.8)
+                        .foregroundStyle(isMatrix ? Theme.Matrix.greenDim : .secondary)
                     Spacer()
                     if both {
-                        Picker("", selection: Binding(get: { mode }, set: { choice = $0; hovered = nil })) {
-                            ForEach(ScatterMode.allCases) { Text($0.rawValue).tag($0) }
+                        if isMatrix {
+                            HStack(spacing: 6) {
+                                ForEach(ScatterMode.allCases) { m in
+                                    let active = mode == m
+                                    Button {
+                                        choice = m; hovered = nil
+                                    } label: {
+                                        Text(m.shortLabel)
+                                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(active ? Color.black : Theme.Matrix.greenDim)
+                                            .padding(.horizontal, 4).padding(.vertical, 1)
+                                            .background(active ? (m == .cooling ? Theme.Matrix.greenHi : Theme.Matrix.amberHi) : Color.clear)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        } else {
+                            Picker("", selection: Binding(get: { mode }, set: { choice = $0; hovered = nil })) {
+                                ForEach(ScatterMode.allCases) { Text($0.rawValue).tag($0) }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                            .frame(width: 128)
                         }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .controlSize(.mini)
-                        .frame(width: 128)
                     }
                 }
                 if pts.count >= 5 {
                     chart(pts, mode: mode)
                 } else {
-                    Text("Not enough \(mode == .cooling ? "cooling" : "heating") days yet to compare with the weather.")
-                        .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                    Text(isMatrix
+                         ? "INSUFFICIENT \(mode == .cooling ? "COOLING" : "HEATING") SAMPLES"
+                         : "Not enough \(mode == .cooling ? "cooling" : "heating") days yet to compare with the weather.")
+                        .font(isMatrix ? .system(size: 10, design: .monospaced) : .system(size: 10.5))
+                        .foregroundStyle(isMatrix ? AnyShapeStyle(Theme.Matrix.greenDim) : AnyShapeStyle(.tertiary))
                 }
             }
+            .padding(.top, isMatrix ? 4 : 0)
         }
     }
 
     @ViewBuilder
     private func chart(_ pts: [ScatterPoint], mode: ScatterMode) -> some View {
-        let color = mode == .cooling ? Theme.cool : Theme.heat
+        let isMatrix = theme.isMatrix
+        let color: Color = isMatrix
+            ? (mode == .cooling ? Theme.Matrix.greenHi : Theme.Matrix.amberHi)
+            : (mode == .cooling ? Theme.cool : Theme.heat)
+        let fitColor: Color = isMatrix ? Theme.Matrix.greenMid : Color.primary.opacity(0.6)
+        let crossColor: Color = isMatrix ? Theme.Matrix.greenDim : Color.primary.opacity(0.3)
+        let gridColor: Color = isMatrix ? Theme.Matrix.greenFaint : Color.primary.opacity(0.06)
         let fit = linearFit(pts.map { ($0.x, $0.y) })
         let xs = pts.map(\.x)
         let pick = hovered.flatMap { key in pts.first { $0.id == key } }
@@ -462,19 +650,18 @@ private struct WeatherScatter: View {
             }
             if let fit, let x0 = xs.min(), let x1 = xs.max() {
                 LineMark(x: .value("Outdoor", x0), y: .value("Hours", max(0, fit.a + fit.b * x0)), series: .value("s", "fit"))
-                    .foregroundStyle(Color.primary.opacity(0.6))
+                    .foregroundStyle(fitColor)
                     .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
                 LineMark(x: .value("Outdoor", x1), y: .value("Hours", max(0, fit.a + fit.b * x1)), series: .value("s", "fit"))
-                    .foregroundStyle(Color.primary.opacity(0.6))
+                    .foregroundStyle(fitColor)
                     .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
             }
             if let pick {
-                // Crosshair through the hovered day.
                 RuleMark(x: .value("Outdoor", pick.x))
-                    .foregroundStyle(Color.primary.opacity(0.3))
+                    .foregroundStyle(crossColor)
                     .lineStyle(StrokeStyle(lineWidth: 1))
                 RuleMark(y: .value("Hours", pick.y))
-                    .foregroundStyle(Color.primary.opacity(0.3))
+                    .foregroundStyle(crossColor)
                     .lineStyle(StrokeStyle(lineWidth: 1))
                 PointMark(x: .value("Outdoor", pick.x), y: .value("Hours", pick.y))
                     .foregroundStyle(color)
@@ -484,14 +671,28 @@ private struct WeatherScatter: View {
         .chartXScale(domain: .automatic(includesZero: false))
         .chartXAxis {
             AxisMarks(values: .automatic(desiredCount: 5)) { v in
-                AxisGridLine().foregroundStyle(Color.primary.opacity(0.06))
-                AxisValueLabel { if let d = v.as(Double.self) { Text("\(Int(d))°") } }
+                AxisGridLine(stroke: isMatrix ? StrokeStyle(lineWidth: 0.75, dash: [1, 4]) : StrokeStyle(lineWidth: 0.5))
+                    .foregroundStyle(gridColor)
+                AxisValueLabel {
+                    if let d = v.as(Double.self) {
+                        Text("\(Int(d))°")
+                            .font(isMatrix ? .system(size: 8.5, design: .monospaced) : .system(size: 9.5))
+                            .foregroundStyle(isMatrix ? Theme.Matrix.greenDim : .secondary)
+                    }
+                }
             }
         }
         .chartYAxis {
             AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { v in
-                AxisGridLine().foregroundStyle(Color.primary.opacity(0.06))
-                AxisValueLabel { if let h = v.as(Double.self) { Text("\(Int(h))h") } }
+                AxisGridLine(stroke: isMatrix ? StrokeStyle(lineWidth: 0.75, dash: [1, 4]) : StrokeStyle(lineWidth: 0.5))
+                    .foregroundStyle(gridColor)
+                AxisValueLabel {
+                    if let h = v.as(Double.self) {
+                        Text("\(Int(h))h")
+                            .font(isMatrix ? .system(size: 8.5, design: .monospaced) : .system(size: 9.5))
+                            .foregroundStyle(isMatrix ? Theme.Matrix.greenDim : .secondary)
+                    }
+                }
             }
         }
         .chartOverlay { proxy in
@@ -502,7 +703,6 @@ private struct WeatherScatter: View {
                         if case .active(let loc) = phase, let anchor = proxy.plotFrame {
                             let plot = geo[anchor]
                             let here = CGPoint(x: loc.x - plot.minX, y: loc.y - plot.minY)
-                            // Nearest dot on screen, if the pointer is reasonably close to it.
                             var best = CGFloat.infinity
                             for p in pts {
                                 guard let at = proxy.position(for: (p.x, p.y)) else { continue }
@@ -523,20 +723,27 @@ private struct WeatherScatter: View {
                 HStack(spacing: 10) {
                     Text(pick.day.date, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day())
                         .fontWeight(.semibold)
-                    Text("avg \(store.tempString(pick.day.avgOutdoor)) out").foregroundStyle(Theme.outdoor)
-                    Label(Dur.short(Int(pick.y * 3600)), systemImage: mode == .cooling ? "snowflake" : "flame.fill")
-                        .foregroundStyle(color)
+                        .foregroundStyle(isMatrix ? Theme.Matrix.greenHi : .primary)
+                    Text(isMatrix ? "EXT \(store.tempString(pick.day.avgOutdoor))" : "avg \(store.tempString(pick.day.avgOutdoor)) out")
+                        .foregroundStyle(isMatrix ? Theme.Matrix.amberHi : Theme.outdoor)
+                    if isMatrix {
+                        Text(Dur.short(Int(pick.y * 3600))).foregroundStyle(color)
+                    } else {
+                        Label(Dur.short(Int(pick.y * 3600)), systemImage: mode == .cooling ? "snowflake" : "flame.fill")
+                            .foregroundStyle(color)
+                    }
                 }
                 .labelStyle(TightLabel())
                 .monospacedDigit()
             } else if let fit {
-                // Points are already in display units, so the slope is per displayed degree.
                 let minutes = Int(abs(fit.b * 60).rounded())
-                Text("Each \(store.useCelsius ? "1°C" : "1°F") \(mode == .cooling ? "hotter" : "colder") outside adds about \(minutes) min of \(mode == .cooling ? "cooling" : "heating") a day.")
-                    .foregroundStyle(.secondary)
+                Text(isMatrix
+                     ? "+\(minutes)M/DAY PER \(store.useCelsius ? "1°C" : "1°F") \(mode == .cooling ? "HOTTER" : "COLDER")"
+                     : "Each \(store.useCelsius ? "1°C" : "1°F") \(mode == .cooling ? "hotter" : "colder") outside adds about \(minutes) min of \(mode == .cooling ? "cooling" : "heating") a day.")
+                    .foregroundStyle(isMatrix ? Theme.Matrix.amberMid : .secondary)
             }
         }
-        .font(.system(size: 10.5))
+        .font(isMatrix ? .system(size: 10, design: .monospaced) : .system(size: 10.5))
         .lineLimit(1)
         .frame(maxWidth: .infinity, minHeight: 14, maxHeight: 14, alignment: .leading)
     }

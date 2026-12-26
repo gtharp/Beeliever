@@ -97,6 +97,9 @@ private struct DisplaySettings: View {
     var body: some View {
         @Bindable var prefs = prefs
         Form {
+            Picker("Theme", selection: $prefs.theme) {
+                ForEach(AppTheme.allCases) { Text($0.label).tag($0) }
+            }
             Picker("Temperature", selection: $prefs.unit) {
                 ForEach(TempUnitPref.allCases) { Text($0.label).tag($0) }
             }
