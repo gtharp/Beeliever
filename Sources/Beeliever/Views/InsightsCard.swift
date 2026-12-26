@@ -3,11 +3,100 @@ import SwiftUI
 struct InsightsCard: View {
     @Environment(Store.self) private var store
     @Environment(Preferences.self) private var prefs
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         let s = store.stats
         let t = store.snapshot.thermostat
 
+        if theme.isMatrix {
+            matrixBody(s: s, t: t)
+        } else {
+            ecobeeBody(s: s, t: t)
+        }
+    }
+
+    private func matrixBody(s: Stats, t: Thermostat?) -> some View {
+        Card(
+            matrixTitle: "SYSTEM_INSIGHTS",
+            trailing: AnyView(
+                Text("30D WINDOW")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(Theme.Matrix.greenDim)
+            )
+        ) {
+            VStack(spacing: 7) {
+                matrixRow(
+                    "CYCLES_TODAY",
+                    s.cyclesToday.isEmpty ? "NONE"
+                        : "\(s.cyclesToday.count)" + (s.averageCycleToday.map { " · AVG \(Dur.short($0))" } ?? ""),
+                    valueColor: Theme.Matrix.greenHi
+                )
+
+                if let longest = s.longestCycleToday {
+                    matrixRow(
+                        "LONGEST_CYCLE",
+                        "\(Dur.short(longest.duration)) @ \(longest.start.formatted(.dateTime.hour().minute()))",
+                        valueColor: Theme.Matrix.greenMid
+                    )
+                }
+
+                matrixRow(
+                    "EST_COST",
+                    String(format: "$%.2f · $%.0fw · $%.0fm", s.costToday, s.costWeek, s.costMonth),
+                    valueColor: Theme.Matrix.amberHi
+                )
+
+                if let busiest = s.busiestDay, busiest.cool + busiest.heat + busiest.aux > 0 {
+                    matrixRow(
+                        "BUSIEST_30D",
+                        "\(busiest.date.formatted(.dateTime.month(.abbreviated).day()).uppercased()) · \(Dur.short(busiest.cool + busiest.heat + busiest.aux))",
+                        valueColor: Theme.Matrix.amberHi
+                    )
+                }
+
+                if let slope = s.coolingSeason ? s.coolingSlope : s.heatingSlope {
+                    let perDegree = store.useCelsius ? slope * 9 / 5 : slope
+                    matrixRow(
+                        "SENSITIVITY",
+                        "+\(Int(abs(perDegree).rounded()))m/d per \(store.useCelsius ? "°C" : "°F")",
+                        valueColor: Theme.Matrix.amberHi
+                    )
+                }
+
+                ForEach(t?.filters ?? []) { filter in
+                    if let used = filter.used {
+                        MatrixFilterRow(filter: filter, used: used)
+                    }
+                }
+
+                if let last = s.lastSampleDate {
+                    matrixRow(
+                        "LAST_SAMPLE",
+                        last.addingTimeInterval(300).formatted(.dateTime.hour().minute()),
+                        valueColor: Theme.Matrix.greenMid
+                    )
+                }
+            }
+        }
+    }
+
+    private func matrixRow(_ key: String, _ value: String, valueColor: Color) -> some View {
+        HStack(alignment: .lastTextBaseline, spacing: 6) {
+            Text(key)
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(Theme.Matrix.greenDim)
+                .fixedSize()
+            MatrixDotLeader()
+            Text(value)
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced).monospacedDigit())
+                .foregroundStyle(valueColor)
+                .lineLimit(1)
+                .fixedSize()
+        }
+    }
+
+    private func ecobeeBody(s: Stats, t: Thermostat?) -> some View {
         Card("Insights") {
             VStack(spacing: 9) {
                 row("arrow.triangle.2.circlepath", Theme.cool, "Cycles today",
@@ -59,6 +148,41 @@ struct InsightsCard: View {
                 .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                 .multilineTextAlignment(.trailing)
         }
+    }
+}
+
+private struct MatrixFilterRow: View {
+    var filter: FilterInfo
+    var used: Double
+
+    var body: some View {
+        let warn = used > 0.7
+        let activeColor = warn ? Theme.Matrix.amberHi : Theme.Matrix.greenHi
+        let inactiveColor = warn ? Theme.Matrix.amberFaint : Theme.Matrix.greenFaint
+        let key = filter.key == "furnace" ? "FILTER_LIFE" : Theme.Matrix.formatNodeName(filter.name)
+
+        HStack(alignment: .center, spacing: 6) {
+            Text(key)
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(Theme.Matrix.greenDim)
+                .fixedSize()
+            MatrixDotLeader()
+            MatrixBlockBar(
+                fraction: used,
+                segments: 12,
+                activeColor: activeColor,
+                inactiveColor: inactiveColor,
+                height: 8,
+                spacing: 1.5,
+                glow: false
+            )
+            .frame(width: 66)
+            Text("\(Int((used * 100).rounded()))%")
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced).monospacedDigit())
+                .foregroundStyle(activeColor)
+                .fixedSize()
+        }
+        .help(filter.lastChanged.map { "Last changed \($0)" } ?? "")
     }
 }
 

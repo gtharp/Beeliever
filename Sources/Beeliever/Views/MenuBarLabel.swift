@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 /// The menu bar item. Rendered to an image so it can turn into a colored pill
-/// while the system is running (the menu bar normally forces monochrome).
+/// (or Matrix raw phosphor telemetry) while the system is running.
 struct MenuBarLabel: View {
     let store: Store
     let prefs: Preferences
@@ -15,8 +15,28 @@ struct MenuBarLabel: View {
     private func render() -> NSImage {
         let t = store.snapshot.thermostat
         let activity = t?.activity ?? .idle
+        let tempText = t.map { store.tempString($0.temperature) } ?? "--°"
+
+        if prefs.theme.isMatrix {
+            var payload = "\(matrixTag(activity, hasError: t == nil && store.lastError != nil)) \(tempText)"
+            if prefs.showOutdoorInMenuBar, let out = t?.weather.temperature {
+                payload += "/" + store.tempString(out)
+            }
+            if prefs.showRuntimeInMenuBar, t != nil {
+                payload += " " + Dur.short(store.stats.todayConditioning)
+            }
+            let colored = prefs.menuBarStyle == .pill
+            let content = MatrixMenuBarContent(text: "[\(payload)]", activity: activity, colored: colored)
+            let renderer = ImageRenderer(content: content)
+            renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
+            let image = renderer.nsImage ?? NSImage(systemSymbolName: "terminal", accessibilityDescription: nil)!
+            image.isTemplate = !colored
+            image.accessibilityDescription = "\(payload), \(activity.label)"
+            return image
+        }
+
         var symbol = activity.isRunning ? activity.symbol : "thermometer.medium"
-        var text = t.map { store.tempString($0.temperature) } ?? "--°"
+        var text = tempText
 
         if t == nil && store.lastError != nil { symbol = "exclamationmark.triangle" }
         if prefs.showOutdoorInMenuBar, let out = t?.weather.temperature {
@@ -34,6 +54,45 @@ struct MenuBarLabel: View {
         image.isTemplate = !pill
         image.accessibilityDescription = "\(text), \(activity.label)"
         return image
+    }
+
+    private func matrixTag(_ activity: HVACActivity, hasError: Bool) -> String {
+        if hasError { return "ERR" }
+        switch activity {
+        case .cooling: return "COOL"
+        case .heating: return "HEAT"
+        case .auxHeat: return "AUX"
+        case .fan: return "FAN"
+        case .idle: return "IDLE"
+        }
+    }
+}
+
+private struct MatrixMenuBarContent: View {
+    var text: String
+    var activity: HVACActivity
+    var colored: Bool
+
+    var body: some View {
+        let color: Color = {
+            if !colored { return .black }
+            switch activity {
+            case .heating, .auxHeat: return Theme.Matrix.amberHi
+            case .cooling: return Theme.Matrix.greenHi
+            case .fan, .idle: return Theme.Matrix.greenMid
+            }
+        }()
+
+        Text(text)
+            .font(.system(size: 11.5, weight: .bold, design: .monospaced).monospacedDigit())
+            .foregroundStyle(color)
+            .padding(.horizontal, colored ? 5 : 1)
+            .frame(height: 18)
+            .background {
+                if colored {
+                    Rectangle().fill(Color.black)
+                }
+            }
     }
 }
 

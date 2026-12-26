@@ -90,6 +90,10 @@ enum Snapshotter {
         Task {
             await store.refresh()
             await updates.checkIfDue()
+            let savedTheme = prefs.theme
+            defer { prefs.theme = savedTheme }
+
+            prefs.theme = .ecobee
             for scheme in [ColorScheme.dark, .light] {
                 let view = DashboardView(scrollable: false)
                     .environment(store)
@@ -114,6 +118,30 @@ enum Snapshotter {
                 try? png.write(to: URL(fileURLWithPath: out))
                 print("wrote \(out)")
             }
+
+            prefs.theme = .matrix
+            let matrixView = DashboardView(scrollable: false)
+                .environment(store)
+                .environment(prefs)
+                .environment(updates)
+                .environment(\.colorScheme, .dark)
+            let matrixRenderer = ImageRenderer(content: matrixView)
+            matrixRenderer.scale = 2
+            if let image = matrixRenderer.nsImage, let tiff = image.tiffRepresentation,
+               let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) {
+                let out = path.replacingOccurrences(of: ".png", with: "-matrix.png")
+                try? png.write(to: URL(fileURLWithPath: out))
+                print("wrote \(out)")
+            }
+            let matrixLabel = ImageRenderer(content: MenuBarLabel(store: store, prefs: prefs).padding(4).background(Color(white: 0.12)))
+            matrixLabel.scale = 3
+            if let image = matrixLabel.nsImage, let tiff = image.tiffRepresentation,
+               let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) {
+                let out = path.replacingOccurrences(of: ".png", with: "-matrix-menubar.png")
+                try? png.write(to: URL(fileURLWithPath: out))
+                print("wrote \(out)")
+            }
+
             NSApp.terminate(nil)
         }
     }

@@ -2,6 +2,18 @@ import Foundation
 import Observation
 import ServiceManagement
 
+enum AppTheme: String, CaseIterable, Identifiable {
+    case ecobee, matrix
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .ecobee: return "Ecobee (Default)"
+        case .matrix: return "Matrix // Raw"
+        }
+    }
+    var isMatrix: Bool { self == .matrix }
+}
+
 enum TempUnitPref: String, CaseIterable, Identifiable {
     case auto, fahrenheit, celsius
     var id: String { rawValue }
@@ -46,6 +58,7 @@ final class Preferences {
     var baseURL: String { didSet { d.set(baseURL, forKey: "baseURL") } }
     var refreshMinutes: Int { didSet { d.set(refreshMinutes, forKey: "refreshMinutes") } }
     var unit: TempUnitPref { didSet { d.set(unit.rawValue, forKey: "unit") } }
+    var theme: AppTheme { didSet { d.set(theme.rawValue, forKey: "theme") } }
     var menuBarStyle: MenuBarStyle { didSet { d.set(menuBarStyle.rawValue, forKey: "menuBarStyle") } }
     var showRuntimeInMenuBar: Bool { didSet { d.set(showRuntimeInMenuBar, forKey: "showRuntimeInMenuBar") } }
     var showOutdoorInMenuBar: Bool { didSet { d.set(showOutdoorInMenuBar, forKey: "showOutdoorInMenuBar") } }
@@ -66,6 +79,7 @@ final class Preferences {
         baseURL = d.string(forKey: "baseURL") ?? Self.defaultBaseURL
         refreshMinutes = d.object(forKey: "refreshMinutes") as? Int ?? 5
         unit = TempUnitPref(rawValue: d.string(forKey: "unit") ?? "") ?? .auto
+        theme = AppTheme(rawValue: d.string(forKey: "theme") ?? "") ?? .ecobee
         menuBarStyle = MenuBarStyle(rawValue: d.string(forKey: "menuBarStyle") ?? "") ?? .pill
         showRuntimeInMenuBar = d.object(forKey: "showRuntimeInMenuBar") as? Bool ?? false
         showOutdoorInMenuBar = d.object(forKey: "showOutdoorInMenuBar") as? Bool ?? false
