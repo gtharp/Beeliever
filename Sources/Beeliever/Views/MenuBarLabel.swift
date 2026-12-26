@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 /// The menu bar item. Rendered to an image so it can turn into a colored pill
-/// (or Matrix raw phosphor telemetry) while the system is running.
+/// (or transparent Matrix phosphor telemetry) while running or in Matrix mode.
 struct MenuBarLabel: View {
     let store: Store
     let prefs: Preferences
@@ -26,7 +26,8 @@ struct MenuBarLabel: View {
                 payload += " " + Dur.short(store.stats.todayConditioning)
             }
             let colored = prefs.menuBarStyle == .pill
-            let content = MatrixMenuBarContent(text: "[\(payload)]", activity: activity, colored: colored)
+            let isDarkBar = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) != .aqua
+            let content = MatrixMenuBarContent(text: "[\(payload)]", activity: activity, colored: colored, isDarkBar: isDarkBar)
             let renderer = ImageRenderer(content: content)
             renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
             let image = renderer.nsImage ?? NSImage(systemSymbolName: "terminal", accessibilityDescription: nil)!
@@ -72,27 +73,32 @@ private struct MatrixMenuBarContent: View {
     var text: String
     var activity: HVACActivity
     var colored: Bool
+    var isDarkBar: Bool
 
     var body: some View {
         let color: Color = {
             if !colored { return .black }
-            switch activity {
-            case .heating, .auxHeat: return Theme.Matrix.amberHi
-            case .cooling: return Theme.Matrix.greenHi
-            case .fan, .idle: return Theme.Matrix.greenMid
+            if isDarkBar {
+                switch activity {
+                case .heating, .auxHeat: return Theme.Matrix.amberHi
+                case .cooling: return Theme.Matrix.greenHi
+                case .fan, .idle: return Theme.Matrix.greenMid
+                }
+            } else {
+                // Slightly deeper tones keep green/amber crisp on a light menu bar.
+                switch activity {
+                case .heating, .auxHeat: return Color(red: 0.76, green: 0.45, blue: 0.0)
+                case .cooling: return Color(red: 0.0, green: 0.56, blue: 0.14)
+                case .fan, .idle: return Color(red: 0.0, green: 0.46, blue: 0.12)
+                }
             }
         }()
 
         Text(text)
             .font(.system(size: 11.5, weight: .bold, design: .monospaced).monospacedDigit())
             .foregroundStyle(color)
-            .padding(.horizontal, colored ? 5 : 1)
+            .padding(.horizontal, 2)
             .frame(height: 18)
-            .background {
-                if colored {
-                    Rectangle().fill(Color.black)
-                }
-            }
     }
 }
 

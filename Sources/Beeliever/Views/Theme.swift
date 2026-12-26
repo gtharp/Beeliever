@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 private struct AppThemeKey: EnvironmentKey {
     static let defaultValue: AppTheme = .ecobee
@@ -223,21 +224,122 @@ struct ScanlineOverlay: View {
 }
 
 /// Terminal block cursor shown next to the thermostat title in Matrix mode.
+/// Locks solid when hovered (directly or via `paused`) so clicking nearby is effortless.
 struct MatrixCursor: View {
     var animate = true
-    @State private var visible = true
+    var paused = false
+    @State private var hovering = false
+
+    private var shouldBlink: Bool { animate && !paused && !hovering }
 
     var body: some View {
-        Rectangle()
-            .fill(Theme.Matrix.greenHi)
-            .frame(width: 7, height: 11)
-            .opacity(visible ? 1 : 0)
-            .onAppear {
-                guard animate else { return }
-                withAnimation(.easeInOut(duration: 0.01).delay(0.55).repeatForever(autoreverses: true)) {
-                    visible = false
+        Group {
+            if shouldBlink {
+                TimelineView(.periodic(from: .now, by: 0.55)) { ctx in
+                    let on = Int(ctx.date.timeIntervalSinceReferenceDate / 0.55).isMultiple(of: 2)
+                    Rectangle()
+                        .fill(Theme.Matrix.greenHi)
+                        .frame(width: 7, height: 11)
+                        .opacity(on ? 1 : 0)
+                }
+            } else {
+                Rectangle()
+                    .fill(Theme.Matrix.greenHi)
+                    .frame(width: 7, height: 11)
+            }
+        }
+        .onHover { hovering = $0 }
+    }
+}
+
+/// Strips macOS translucent glass rim / titlebar chrome in Matrix mode and restores
+/// native window chrome when switching back to Ecobee.
+struct MatrixWindowChrome: NSViewRepresentable {
+    var isMatrix: Bool
+    var isPopover: Bool = true
+
+    func makeNSView(context: Context) -> WindowObserverView {
+        let v = WindowObserverView()
+        v.onWindow = { window in apply(to: window, view: v) }
+        return v
+    }
+
+    func updateNSView(_ nsView: WindowObserverView, context: Context) {
+        nsView.onWindow = { window in apply(to: window, view: nsView) }
+        if let window = nsView.window {
+            apply(to: window, view: nsView)
+        }
+    }
+
+    private func apply(to window: NSWindow, view: NSView) {
+        if isPopover {
+            if isMatrix {
+                window.appearance = NSAppearance(named: .darkAqua)
+                window.backgroundColor = .clear
+                window.isOpaque = false
+                setPopoverBordersHidden(true, in: window.contentView?.superview, excludingAncestorOf: view)
+            } else {
+                window.appearance = nil
+                setPopoverBordersHidden(false, in: window.contentView?.superview, excludingAncestorOf: view)
+            }
+        } else {
+            if isMatrix {
+                window.appearance = NSAppearance(named: .darkAqua)
+                window.backgroundColor = .black
+                window.titlebarAppearsTransparent = true
+                window.titlebarSeparatorStyle = .none
+                window.titleVisibility = .hidden
+                window.isMovableByWindowBackground = true
+                stripLayerBorders(window.contentView?.superview?.layer)
+            } else {
+                window.appearance = nil
+                window.backgroundColor = .windowBackgroundColor
+                window.titlebarAppearsTransparent = false
+                window.titlebarSeparatorStyle = .automatic
+                window.titleVisibility = .visible
+                window.isMovableByWindowBackground = false
+            }
+        }
+    }
+
+    /// Removes AppKit/popover frame border strokes around the Matrix popover without
+    /// hiding any ancestor view of our SwiftUI content, and restores them in Ecobee mode.
+    private func setPopoverBordersHidden(_ hidden: Bool, in root: NSView?, excludingAncestorOf leaf: NSView) {
+        guard let root else { return }
+        if hidden { stripLayerBorders(root.layer) }
+        for sub in root.subviews {
+            if hidden { stripLayerBorders(sub.layer) }
+            if sub !== leaf, !leaf.isDescendant(of: sub), sub is NSVisualEffectView {
+                sub.isHidden = hidden
+            }
+        }
+    }
+
+    private func stripLayerBorders(_ layer: CALayer?) {
+        guard let layer else { return }
+        if layer.borderWidth > 0 {
+            layer.borderWidth = 0
+            layer.borderColor = NSColor.clear.cgColor
+        }
+        for sub in layer.sublayers ?? [] {
+            if sub.borderWidth > 0 {
+                sub.borderWidth = 0
+                sub.borderColor = NSColor.clear.cgColor
+            }
+        }
+    }
+
+    final class WindowObserverView: NSView {
+        var onWindow: ((NSWindow) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window {
+                DispatchQueue.main.async { [weak self, weak window] in
+                    guard let self, let window else { return }
+                    self.onWindow?(window)
                 }
             }
+        }
     }
 }
 

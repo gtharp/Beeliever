@@ -91,9 +91,14 @@ enum Snapshotter {
             await store.refresh()
             await updates.checkIfDue()
             let savedTheme = prefs.theme
-            defer { prefs.theme = savedTheme }
+            let savedStyle = prefs.menuBarStyle
+            defer {
+                prefs.theme = savedTheme
+                prefs.menuBarStyle = savedStyle
+            }
 
             prefs.theme = .ecobee
+            prefs.menuBarStyle = .pill
             for scheme in [ColorScheme.dark, .light] {
                 let view = DashboardView(scrollable: false)
                     .environment(store)
