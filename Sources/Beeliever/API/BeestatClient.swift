@@ -1,6 +1,6 @@
 import Foundation
 
-struct APICall {
+struct APICall: @unchecked Sendable {
     let resource: String
     let method: String
     var arguments: [String: Any] = [:]
@@ -28,7 +28,7 @@ enum BeestatError: LocalizedError {
 /// copy). Every request is a POST of JSON:
 /// `{ api_key, resource, method, arguments: "<json>" }` or
 /// `{ api_key, batch: "[{resource, method, arguments, alias}, ...]" }`.
-struct BeestatClient {
+struct BeestatClient: Sendable {
     var baseURL: URL
     var apiKey: String
 
@@ -38,7 +38,9 @@ struct BeestatClient {
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 30
-        config.httpAdditionalHeaders = ["User-Agent": "Beeliever-macOS/1.0"]
+        config.httpMaximumConnectionsPerHost = 6
+        config.urlCache = nil
+        config.httpAdditionalHeaders = ["User-Agent": "Beeliever-macOS/1.2"]
         return URLSession(configuration: config)
     }()
 
@@ -49,33 +51,47 @@ struct BeestatClient {
             "method": call.method,
             "arguments": try Self.jsonString(call.arguments)
         ]
-        let response = try await send(body)
-        return response
+        return try await send(body)
     }
 
-    /// Runs calls in batches and returns results keyed by alias.
+    /// Runs calls in chunks concurrently and returns results keyed by alias.
     func batch(_ calls: [APICall]) async throws -> [String: JSON] {
-        var results: [String: JSON] = [:]
+        guard !calls.isEmpty else { return [:] }
+        if calls.count <= Self.maxBatch {
+            return try await sendChunk(calls)
+        }
+        var chunks: [[APICall]] = []
         var index = 0
         while index < calls.count {
-            let chunk = Array(calls[index..<min(index + Self.maxBatch, calls.count)])
+            chunks.append(Array(calls[index..<min(index + Self.maxBatch, calls.count)]))
             index += Self.maxBatch
-            if chunk.count == 1 {
-                results[chunk[0].alias] = try await call(chunk[0])
-                continue
-            }
-            let items: [[String: Any]] = try chunk.map {
-                [
-                    "resource": $0.resource,
-                    "method": $0.method,
-                    "arguments": try Self.jsonString($0.arguments),
-                    "alias": $0.alias
-                ]
-            }
-            let data = try await send(["api_key": apiKey, "batch": try Self.jsonString(items)])
-            for (k, v) in data.object { results[k] = v }
         }
-        return results
+        return try await withThrowingTaskGroup(of: [String: JSON].self) { group in
+            for chunk in chunks {
+                group.addTask { try await self.sendChunk(chunk) }
+            }
+            var results: [String: JSON] = Dictionary(minimumCapacity: calls.count)
+            for try await part in group {
+                for (k, v) in part { results[k] = v }
+            }
+            return results
+        }
+    }
+
+    private func sendChunk(_ chunk: [APICall]) async throws -> [String: JSON] {
+        if chunk.count == 1 {
+            return [chunk[0].alias: try await call(chunk[0])]
+        }
+        let items: [[String: Any]] = try chunk.map {
+            [
+                "resource": $0.resource,
+                "method": $0.method,
+                "arguments": try Self.jsonString($0.arguments),
+                "alias": $0.alias
+            ]
+        }
+        let data = try await send(["api_key": apiKey, "batch": try Self.jsonString(items)])
+        return data.object
     }
 
     private func send(_ body: [String: Any]) async throws -> JSON {
@@ -90,7 +106,7 @@ struct BeestatClient {
             throw BeestatError.http(http.statusCode)
         }
         guard !data.isEmpty else { throw BeestatError.emptyResponse }
-        let json = try JSONDecoder().decode(JSON.self, from: data)
+        let json = try JSON.parse(data: data)
         if json["success"].bool == true {
             return json["data"]
         }
@@ -101,7 +117,7 @@ struct BeestatClient {
     }
 
     private static func jsonString(_ value: Any) throws -> String {
-        let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+        let data = try JSONSerialization.data(withJSONObject: value)
         return String(decoding: data, as: UTF8.self)
     }
 }

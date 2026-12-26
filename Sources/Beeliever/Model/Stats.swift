@@ -9,34 +9,84 @@ struct Cycle: Identifiable, Equatable {
     var duration: TimeInterval { end.timeIntervalSince(start) }
 }
 
-/// Everything derived from a Snapshot, computed once per refresh.
-struct Stats: Equatable {
+/// Snapshot of cost-related settings so Stats can be computed off MainActor.
+struct CostConfig: Sendable {
+    var coolingKW: Double
+    var pricePerKWh: Double
+    var heatSource: HeatSourcePref
+    var furnaceBTU: Double
+    var gasPricePerCCF: Double
+    var blowerKW: Double
+    var heatingKW: Double
+
+    @MainActor
+    init(prefs: Preferences) {
+        coolingKW = prefs.coolingKW
+        pricePerKWh = prefs.pricePerKWh
+        heatSource = prefs.heatSource
+        furnaceBTU = prefs.furnaceBTU
+        gasPricePerCCF = prefs.gasPricePerCCF
+        blowerKW = prefs.blowerKW
+        heatingKW = prefs.heatingKW
+    }
+
+    func usesGasHeat(thermostat: Thermostat?) -> Bool {
+        switch heatSource {
+        case .gas: return true
+        case .electric: return false
+        case .auto: return !(thermostat?.hasHeatPump ?? false)
+        }
+    }
+
+    func heatingCostPerHour(gas: Bool) -> Double {
+        gas ? furnaceBTU / Preferences.btuPerCCF * gasPricePerCCF + blowerKW * pricePerKWh
+            : heatingKW * pricePerKWh
+    }
+}
+
+/// Everything derived from a Snapshot, computed once per refresh in a single pass.
+struct Stats: Equatable, Sendable {
     var calendar: Calendar
     var startOfToday: Date
     var elapsedToday: TimeInterval
 
     var todayCool = 0, todayHeat = 0, todayAux = 0, todayFan = 0
-    var yesterdaySameTime = 0            // cool+heat+aux seconds by this time yesterday
+    var yesterdaySameTime = 0
     var todayConditioning: Int { todayCool + todayHeat + todayAux }
 
     var todaySamples: [RuntimeSample] = []
     var cyclesToday: [Cycle] = []
-    var currentCycle: Cycle?             // trailing cycle if still running in the data
+    var longestCycleToday: Cycle?
+    var averageCycleToday: TimeInterval?
+    var currentCycle: Cycle?
     var lastCycleEnd: Date?
     var lastSampleDate: Date?
 
     var indoorHighToday: Double?, indoorLowToday: Double?
     var outdoorHighToday: Double?, outdoorLowToday: Double?
 
+    /// Precomputed 24-hour chart data (avoids filtering/scanning on every hover).
+    var day24Samples: [RuntimeSample] = []
+    var day24Active: [RuntimeSample] = []
+    var day24AnyHeat = false
+    var day24AnyCool = false
+    var day24MinTempF: Double?
+    var day24MaxTempF: Double?
+
     /// Daily series (oldest first) with today rebuilt from live intervals.
     var days: [DaySummary] = []
-    var week: [DaySummary] { Array(days.suffix(7)) }
-    var priorWeek: [DaySummary] { Array(days.dropLast(7).suffix(7)) }
-    var month: [DaySummary] { Array(days.suffix(30)) }
+    var week: [DaySummary] = []
+    var priorWeek: [DaySummary] = []
+    var month: [DaySummary] = []
+
+    var weekConditioning = 0
+    var priorWeekConditioning = 0
+    var busiestDay: DaySummary?
+    var coolingSeason = true
 
     var costToday = 0.0, costWeek = 0.0, costMonth = 0.0
 
-    /// Cooling minutes added per 1°F of average outdoor temperature (last 30 days).
+    /// Cooling/heating minutes added per 1°F of average outdoor temperature (last 30 days).
     var coolingSlope: Double?
     var heatingSlope: Double?
 
@@ -50,146 +100,225 @@ struct Stats: Equatable {
         self.elapsedToday = elapsedToday
     }
 
+    @MainActor
     init(snapshot s: Snapshot, prefs: Preferences, now: Date = Date()) {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = s.thermostat?.timeZone ?? .current
+        self.init(snapshot: s, costConfig: CostConfig(prefs: prefs), now: now)
+    }
+
+    init(snapshot s: Snapshot, costConfig: CostConfig, now: Date = Date()) {
+        let cal = Fmt.calendar(in: s.thermostat?.timeZone ?? .current)
         calendar = cal
         startOfToday = cal.startOfDay(for: now)
         elapsedToday = now.timeIntervalSince(startOfToday)
 
-        todaySamples = s.runtime.filter { $0.date >= startOfToday }
-        for r in todaySamples {
-            todayCool += r.cool; todayHeat += r.heat; todayAux += r.aux; todayFan += r.fan
-        }
-        let startOfYesterday = startOfToday.addingTimeInterval(-86400)
-        yesterdaySameTime = s.runtime
-            .filter { $0.date >= startOfYesterday && $0.date < startOfYesterday.addingTimeInterval(elapsedToday) }
-            .reduce(0) { $0 + $1.cool + $1.heat + $1.aux }
+        let startOfYesterday = startOfToday.addingTimeInterval(-86_400)
+        let yesterdayCutoff = startOfYesterday.addingTimeInterval(elapsedToday)
+        let cutoff24 = now.addingTimeInterval(-24 * 3600)
 
-        lastSampleDate = s.runtime.last?.date
+        todaySamples.reserveCapacity(288)
+        day24Samples.reserveCapacity(288)
+        day24Active.reserveCapacity(120)
 
-        // Cycles: runs of consecutive intervals with conditioning running.
         var cycles: [Cycle] = []
         var open: Cycle?
         var previousDate: Date?
+
+        var indoorSum = 0.0, indoorCount = 0
+        var outdoorSum = 0.0, outdoorCount = 0
+        var inHi: Double?, inLo: Double?
+        var outHi: Double?, outLo: Double?
+        var min24: Double?, max24: Double?
+
+        // Single pass over runtime intervals for today, yesterday, cycles, and 24h chart cache.
         for r in s.runtime {
-            let gap = previousDate.map { r.date.timeIntervalSince($0) > 330 } ?? false
+            let d = r.date
+            if d >= startOfToday {
+                todaySamples.append(r)
+                todayCool += r.cool
+                todayHeat += r.heat
+                todayAux += r.aux
+                todayFan += r.fan
+                if let v = r.indoorTemperature {
+                    indoorSum += v; indoorCount += 1
+                    inHi = inHi.map { max($0, v) } ?? v
+                    inLo = inLo.map { min($0, v) } ?? v
+                }
+                if let v = r.outdoorTemperature {
+                    outdoorSum += v; outdoorCount += 1
+                    outHi = outHi.map { max($0, v) } ?? v
+                    outLo = outLo.map { min($0, v) } ?? v
+                }
+            } else if d >= startOfYesterday && d < yesterdayCutoff {
+                yesterdaySameTime += r.cool + r.heat + r.aux
+            }
+
+            if d >= cutoff24 {
+                day24Samples.append(r)
+                if r.anyConditioning > 0 { day24Active.append(r) }
+                let mode = r.systemMode ?? ""
+                let showCool = mode == "cool" || mode == "auto"
+                let showHeat = mode == "heat" || mode == "auto" || mode == "auxiliary_heat"
+                if showCool { day24AnyCool = true }
+                if showHeat { day24AnyHeat = true }
+
+                @inline(__always) func track(_ v: Double?) {
+                    guard let v else { return }
+                    min24 = min24.map { min($0, v) } ?? v
+                    max24 = max24.map { max($0, v) } ?? v
+                }
+                track(r.indoorTemperature)
+                track(r.outdoorTemperature)
+                if showCool { track(r.setpointCool) }
+                if showHeat { track(r.setpointHeat) }
+            }
+
+            let gap = previousDate.map { d.timeIntervalSince($0) > 330 } ?? false
             if r.anyConditioning > 0 && !gap {
                 if open == nil {
-                    open = Cycle(start: r.date, end: r.date.addingTimeInterval(300), seconds: 0, activity: r.dominantActivity)
+                    open = Cycle(start: d, end: d.addingTimeInterval(300), seconds: 0, activity: r.dominantActivity)
                 }
-                open!.end = r.date.addingTimeInterval(300)
+                open!.end = d.addingTimeInterval(300)
                 open!.seconds += r.anyConditioning
             } else {
                 if let c = open { cycles.append(c) }
                 open = nil
                 if r.anyConditioning > 0 {
-                    open = Cycle(start: r.date, end: r.date.addingTimeInterval(300), seconds: r.anyConditioning, activity: r.dominantActivity)
+                    open = Cycle(start: d, end: d.addingTimeInterval(300), seconds: r.anyConditioning, activity: r.dominantActivity)
                 }
             }
-            previousDate = r.date
+            previousDate = d
         }
+
         if let c = open {
             cycles.append(c)
             currentCycle = c
         }
+        lastSampleDate = s.runtime.last?.date
         lastCycleEnd = cycles.last?.end
-        let today = startOfToday
-        cyclesToday = cycles.filter { $0.end > today }
+        cyclesToday = cycles.filter { $0.end > startOfToday }
+        if !cyclesToday.isEmpty {
+            var longest = cyclesToday[0]
+            var totalDur = 0.0
+            for c in cyclesToday {
+                let dur = c.duration
+                totalDur += dur
+                if dur > longest.duration { longest = c }
+            }
+            longestCycleToday = longest
+            averageCycleToday = totalDur / Double(cyclesToday.count)
+        }
 
-        let indoor = todaySamples.compactMap(\.indoorTemperature)
-        indoorHighToday = indoor.max(); indoorLowToday = indoor.min()
-        let outdoor = todaySamples.compactMap(\.outdoorTemperature)
-        outdoorHighToday = outdoor.max(); outdoorLowToday = outdoor.min()
+        indoorHighToday = inHi; indoorLowToday = inLo
+        outdoorHighToday = outHi; outdoorLowToday = outLo
+        day24MinTempF = min24; day24MaxTempF = max24
 
-        // Days: summaries, with today replaced by what the intervals say.
-        let fmt = Fmt.ymd(in: cal.timeZone)
-        let todayString = fmt.string(from: now)
-        var days = s.days.filter { $0.dateString != todayString }
+        // Days: summaries, with today replaced by live intervals.
+        let todayString = Fmt.ymdString(from: now, calendar: cal)
+        var byDate: [String: DaySummary] = Dictionary(minimumCapacity: max(s.days.count, 30))
+        for d in s.days where d.dateString != todayString {
+            if byDate[d.dateString] == nil { byDate[d.dateString] = d }
+        }
         if !todaySamples.isEmpty {
-            days.append(DaySummary(
+            byDate[todayString] = DaySummary(
                 dateString: todayString, date: startOfToday,
                 cool: todayCool, heat: todayHeat, aux: todayAux, fan: todayFan,
-                avgOutdoor: outdoor.isEmpty ? nil : outdoor.reduce(0, +) / Double(outdoor.count),
-                minOutdoor: outdoorLowToday, maxOutdoor: outdoorHighToday,
-                avgIndoor: indoor.isEmpty ? nil : indoor.reduce(0, +) / Double(indoor.count),
-                coolingDegreeDays: 0, heatingDegreeDays: 0, sampleCount: todaySamples.count))
+                avgOutdoor: outdoorCount > 0 ? outdoorSum / Double(outdoorCount) : nil,
+                minOutdoor: outLo, maxOutdoor: outHi,
+                avgIndoor: indoorCount > 0 ? indoorSum / Double(indoorCount) : nil,
+                coolingDegreeDays: 0, heatingDegreeDays: 0, sampleCount: todaySamples.count)
         }
-        // Fill any missing days in the last 30 so charts have a steady axis.
-        var byDate = Dictionary(days.map { ($0.dateString, $0) }, uniquingKeysWith: { a, _ in a })
         for offset in 0..<30 {
             let d = cal.date(byAdding: .day, value: -offset, to: startOfToday)!
-            let key = fmt.string(from: d)
+            let key = Fmt.ymdString(from: d, calendar: cal)
             if byDate[key] == nil {
                 byDate[key] = DaySummary(dateString: key, date: d, cool: 0, heat: 0, aux: 0, fan: 0,
                                          avgOutdoor: nil, minOutdoor: nil, maxOutdoor: nil, avgIndoor: nil,
                                          coolingDegreeDays: 0, heatingDegreeDays: 0, sampleCount: 0)
             }
         }
-        self.days = byDate.values.sorted { $0.date < $1.date }
+        let sortedDays = byDate.values.sorted { $0.date < $1.date }
+        days = sortedDays
+        week = Array(sortedDays.suffix(7))
+        priorWeek = Array(sortedDays.dropLast(7).suffix(7))
+        month = Array(sortedDays.suffix(30))
 
-        let coolPerHour = prefs.coolingKW * prefs.pricePerKWh
-        let gas = prefs.usesGasHeat(thermostat: s.thermostat)
-        let heatPerHour = prefs.heatingCostPerHour(gas: gas)
-        func cost(_ d: [DaySummary]) -> Double {
-            d.reduce(0) { total, day in
-                total + Double(day.cool) / 3600 * coolPerHour
+        var weekCool = 0, weekHeat = 0
+        for d in week {
+            weekCool += d.cool
+            weekHeat += d.heat + d.aux
+        }
+        weekConditioning = weekCool + weekHeat
+        coolingSeason = weekCool >= weekHeat
+        priorWeekConditioning = priorWeek.reduce(0) { $0 + $1.cool + $1.heat + $1.aux }
+        busiestDay = month.max { ($0.cool + $0.heat + $0.aux) < ($1.cool + $1.heat + $1.aux) }
+
+        let coolPerHour = costConfig.coolingKW * costConfig.pricePerKWh
+        let gas = costConfig.usesGasHeat(thermostat: s.thermostat)
+        let heatPerHour = costConfig.heatingCostPerHour(gas: gas)
+        @inline(__always) func cost(_ list: [DaySummary]) -> Double {
+            var total = 0.0
+            for day in list {
+                total += Double(day.cool) / 3600 * coolPerHour
                       + Double(day.heat + day.aux) / 3600 * heatPerHour
             }
+            return total
         }
-        costToday = cost(self.days.filter { $0.dateString == todayString })
-        costWeek = cost(Array(self.days.suffix(7)))
-        costMonth = cost(Array(self.days.suffix(30)))
+        if let todayDay = byDate[todayString] {
+            costToday = Double(todayDay.cool) / 3600 * coolPerHour
+                      + Double(todayDay.heat + todayDay.aux) / 3600 * heatPerHour
+        }
+        costWeek = cost(week)
+        costMonth = cost(month)
 
-        let fitDays = self.days.suffix(31).dropLast() // full days only
-        coolingSlope = Self.slope(fitDays.filter { $0.cool > 0 }.compactMap { d in d.avgOutdoor.map { ($0, Double(d.cool) / 60) } })
-        heatingSlope = Self.slope(fitDays.filter { $0.heat + $0.aux > 0 }.compactMap { d in d.avgOutdoor.map { ($0, Double(d.heat + d.aux) / 60) } })
+        let fitDays = sortedDays.suffix(31).dropLast()
+        var coolPts: [(Double, Double)] = []
+        var heatPts: [(Double, Double)] = []
+        for d in fitDays {
+            guard let out = d.avgOutdoor else { continue }
+            if d.cool > 0 { coolPts.append((out, Double(d.cool) / 60)) }
+            let h = d.heat + d.aux
+            if h > 0 { heatPts.append((out, Double(h) / 60)) }
+        }
+        coolingSlope = Self.slope(coolPts)
+        heatingSlope = Self.slope(heatPts)
 
-        let roomSensors = s.sensors.filter { $0.temperature != nil }
-        let roomTemps = roomSensors.compactMap(\.temperature)
-        if roomSensors.count > 1, (roomTemps.max() ?? 0) - (roomTemps.min() ?? 0) >= 1 {
-            warmestSensor = roomSensors.max { ($0.temperature ?? 0) < ($1.temperature ?? 0) }
-            coolestSensor = roomSensors.min { ($0.temperature ?? 0) < ($1.temperature ?? 0) }
+        var warmest: Sensor?, coolest: Sensor?
+        var sensorCount = 0
+        for sensor in s.sensors {
+            guard let t = sensor.temperature else { continue }
+            sensorCount += 1
+            if warmest == nil || t > (warmest?.temperature ?? -.infinity) { warmest = sensor }
+            if coolest == nil || t < (coolest?.temperature ?? .infinity) { coolest = sensor }
+        }
+        if sensorCount > 1, let w = warmest?.temperature, let c = coolest?.temperature, w - c >= 1 {
+            warmestSensor = warmest
+            coolestSensor = coolest
         }
     }
 
-    var dutyCycleCool: Double { elapsedToday > 0 ? Double(todayCool) / elapsedToday : 0 }
-    var dutyCycleHeat: Double { elapsedToday > 0 ? Double(todayHeat + todayAux) / elapsedToday : 0 }
-    var dutyCycleFan: Double { elapsedToday > 0 ? Double(todayFan) / elapsedToday : 0 }
-
-    var longestCycleToday: Cycle? { cyclesToday.max { $0.duration < $1.duration } }
-
-    var averageCycleToday: TimeInterval? {
-        cyclesToday.isEmpty ? nil : cyclesToday.reduce(0) { $0 + $1.duration } / Double(cyclesToday.count)
-    }
+    var dutyCycleCool: Double { elapsedToday > 0 ? min(1, Double(todayCool) / elapsedToday) : 0 }
+    var dutyCycleHeat: Double { elapsedToday > 0 ? min(1, Double(todayHeat + todayAux) / elapsedToday) : 0 }
+    var dutyCycleFan: Double { elapsedToday > 0 ? min(1, Double(todayFan) / elapsedToday) : 0 }
 
     /// Change vs this time yesterday, as a fraction. nil if yesterday was zero.
     var vsYesterday: Double? {
-        // A near-idle yesterday makes the percentage meaningless (e.g. +729%).
         guard yesterdaySameTime >= 900 else { return nil }
         return Double(todayConditioning - yesterdaySameTime) / Double(yesterdaySameTime)
     }
 
-    var weekConditioning: Int { week.reduce(0) { $0 + $1.cool + $1.heat + $1.aux } }
-    var priorWeekConditioning: Int { priorWeek.reduce(0) { $0 + $1.cool + $1.heat + $1.aux } }
     var vsLastWeek: Double? {
         guard priorWeekConditioning > 0 else { return nil }
         return Double(weekConditioning - priorWeekConditioning) / Double(priorWeekConditioning)
     }
 
-    var busiestDay: DaySummary? { month.max { ($0.cool + $0.heat + $0.aux) < ($1.cool + $1.heat + $1.aux) } }
-
-    /// Is the season mostly about cooling? Drives which numbers lead.
-    var coolingSeason: Bool {
-        let w = week
-        return w.reduce(0) { $0 + $1.cool } >= w.reduce(0) { $0 + $1.heat + $1.aux }
-    }
-
     private static func slope(_ points: [(Double, Double)]) -> Double? {
         guard points.count >= 5 else { return nil }
         let n = Double(points.count)
-        let sx = points.reduce(0) { $0 + $1.0 }, sy = points.reduce(0) { $0 + $1.1 }
-        let sxx = points.reduce(0) { $0 + $1.0 * $1.0 }, sxy = points.reduce(0) { $0 + $1.0 * $1.1 }
+        var sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0
+        for p in points {
+            sx += p.0; sy += p.1
+            sxx += p.0 * p.0; sxy += p.0 * p.1
+        }
         let denom = n * sxx - sx * sx
         guard abs(denom) > 0.0001 else { return nil }
         return (n * sxy - sx * sy) / denom

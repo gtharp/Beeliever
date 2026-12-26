@@ -17,8 +17,7 @@ struct SensorsCard: View {
             ) {
                 LazyVGrid(
                     columns: [
-                        GridItem(.flexible(), spacing: theme.isMatrix ? 16 : 8),
-                        GridItem(.flexible(), spacing: theme.isMatrix ? 16 : 8)
+                        GridItem(.adaptive(minimum: 155, maximum: 260), spacing: theme.isMatrix ? 16 : 8)
                     ],
                     spacing: theme.isMatrix ? 14 : 8
                 ) {

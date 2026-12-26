@@ -16,14 +16,22 @@ else
 fi
 echo "Using SDK: ${SDK:-default}"
 
-SDKROOT="${SDK}" swift build -c release --arch arm64
+BUILD_FLAGS=(
+  -c release
+  --arch arm64
+  -Xswiftc -Osize
+  -Xswiftc -whole-module-optimization
+  -Xlinker -dead_strip
+)
+SDKROOT="${SDK}" swift build "${BUILD_FLAGS[@]}"
 
 APP="build/Beeliever.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$(SDKROOT="${SDK}" swift build -c release --arch arm64 --show-bin-path)/Beeliever" "$APP/Contents/MacOS/Beeliever"
+cp "$(SDKROOT="${SDK}" swift build "${BUILD_FLAGS[@]}" --show-bin-path)/Beeliever" "$APP/Contents/MacOS/Beeliever"
+strip -x "$APP/Contents/MacOS/Beeliever"
 
-if [ ! -f build/AppIcon.icns ]; then
+if [ ! -f build/AppIcon.icns ] || [ scripts/make_icon.swift -nt build/AppIcon.icns ]; then
   swift scripts/make_icon.swift build/AppIcon.iconset >/dev/null
   iconutil -c icns build/AppIcon.iconset -o build/AppIcon.icns
   rm -rf build/AppIcon.iconset
@@ -41,8 +49,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>Beeliever</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.2.1</string>
-  <key>CFBundleVersion</key><string>4</string>
+  <key>CFBundleShortVersionString</key><string>1.3</string>
+  <key>CFBundleVersion</key><string>5</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSArchitecturePriority</key><array><string>arm64</string></array>
   <key>LSUIElement</key><true/>

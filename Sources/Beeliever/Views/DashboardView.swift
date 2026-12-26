@@ -8,6 +8,11 @@ struct DashboardView: View {
     /// Off when rendering a snapshot image (ScrollView doesn't render offscreen).
     var scrollable = true
 
+    @State private var liveWidth: Double = Preferences.defaultPopoverWidth
+    @State private var liveHeight: Double = Preferences.defaultPopoverHeight
+    @State private var edgeDragStartWidth: Double?
+    @State private var edgeDragStartHeight: Double?
+
     private var isMatrix: Bool { prefs.theme.isMatrix }
 
     var body: some View {
@@ -27,7 +32,7 @@ struct DashboardView: View {
                 OnboardingView().padding(14)
             } else if scrollable {
                 ScrollView(.vertical, showsIndicators: false) { content }
-                    .frame(height: 640)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 content
             }
@@ -35,16 +40,73 @@ struct DashboardView: View {
             FooterBar()
                 .padding(.horizontal, 14)
                 .padding(.vertical, isMatrix ? 11 : 9)
+                .padding(.trailing, scrollable ? 12 : 0)
         }
-        .frame(width: 400)
+        .frame(width: scrollable ? liveWidth : Preferences.defaultPopoverWidth)
+        .frame(height: scrollable ? liveHeight : nil)
         .background((isMatrix ? Theme.Matrix.bg : Color.clear).ignoresSafeArea())
-        .background(MatrixWindowChrome(isMatrix: isMatrix, isPopover: true))
+        .background {
+            if scrollable {
+                MatrixWindowChrome(isMatrix: isMatrix, isPopover: true)
+            }
+        }
         .overlay {
             if isMatrix { ScanlineOverlay().ignoresSafeArea() }
         }
+        .overlay(alignment: .trailing) {
+            if scrollable {
+                Color.clear
+                    .frame(width: 6)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { value in
+                                if edgeDragStartWidth == nil { edgeDragStartWidth = liveWidth }
+                                guard let base = edgeDragStartWidth else { return }
+                                liveWidth = min(max(base + value.translation.width, Preferences.minPopoverWidth), Preferences.maxPopoverWidth)
+                            }
+                            .onEnded { _ in
+                                edgeDragStartWidth = nil
+                                prefs.popoverWidth = liveWidth
+                            }
+                    )
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if scrollable {
+                Color.clear
+                    .frame(height: 6)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { value in
+                                if edgeDragStartHeight == nil { edgeDragStartHeight = liveHeight }
+                                guard let base = edgeDragStartHeight else { return }
+                                let maxH = min(Preferences.maxPopoverHeight, Double((NSScreen.main?.visibleFrame.height ?? 900) - 48))
+                                liveHeight = min(max(base + value.translation.height, Preferences.minPopoverHeight), max(Preferences.minPopoverHeight, maxH))
+                            }
+                            .onEnded { _ in
+                                edgeDragStartHeight = nil
+                                prefs.popoverHeight = liveHeight
+                            }
+                    )
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if scrollable {
+                PopoverResizeGrip(width: $liveWidth, height: $liveHeight) { w, h in
+                    prefs.popoverWidth = w
+                    prefs.popoverHeight = h
+                }
+            }
+        }
         .environment(\.appTheme, prefs.theme)
         .preferredColorScheme(isMatrix ? .dark : nil)
-        .onAppear { store.refreshIfStale() }
+        .onAppear {
+            liveWidth = prefs.popoverWidth
+            liveHeight = prefs.popoverHeight
+            store.refreshIfStale()
+        }
     }
 
     private var content: some View {
@@ -130,7 +192,7 @@ private struct HeaderBar: View {
                 .help("Switch to Ecobee theme")
 
                 Button {
-                    Task { await store.refresh() }
+                    Task { await store.refresh(forceSummary: true) }
                 } label: {
                     Text(store.isLoading ? "[SYNC...]" : "[SYNC]")
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
@@ -199,7 +261,7 @@ private struct RefreshButton: View {
 
     var body: some View {
         Button {
-            Task { await store.refresh() }
+            Task { await store.refresh(forceSummary: true) }
         } label: {
             Image(systemName: "arrow.clockwise")
                 .font(.system(size: 12, weight: .semibold))

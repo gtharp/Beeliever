@@ -53,7 +53,7 @@ enum DemoData {
             temperatureUnit: "°F", timeZone: tz, runningEquipment: ["cool_1", "fan"],
             weather: Weather(temperature: outdoor(at: now).rounded(), high: 89, low: 69, humidity: 58,
                              windSpeed: 9, condition: "few_clouds"),
-            filters: [FilterInfo(key: "furnace", lastChanged: Fmt.ymd.string(from: now.addingTimeInterval(-58 * 86400)),
+            filters: [FilterInfo(key: "furnace", lastChanged: Fmt.ymdString(from: now.addingTimeInterval(-58 * 86400), calendar: cal),
                                  life: 3, lifeUnits: "month", runtimeSeconds: 690_000)],
             systemTypeCool: "compressor", systemTypeHeat: "gas", dataEnd: end)
 
@@ -80,12 +80,11 @@ enum DemoData {
         }
 
         var days: [DaySummary] = []
-        let fmt = Fmt.ymd(in: tz)
         for offset in (1...60).reversed() {
             let d = cal.date(byAdding: .day, value: -offset, to: cal.startOfDay(for: now))!
             let avgOut = 74 + 9 * sin(Double(offset) / 9) + rng.next(-3, 3)
             let coolHours = max(0, (avgOut - 62) * 0.42 + rng.next(-0.8, 0.8))
-            days.append(DaySummary(dateString: fmt.string(from: d), date: d,
+            days.append(DaySummary(dateString: Fmt.ymdString(from: d, calendar: cal), date: d,
                                    cool: Int(coolHours * 3600), heat: avgOut < 62 ? Int(rng.next(0, 2) * 3600) : 0,
                                    aux: 0, fan: Int((coolHours + rng.next(1, 3)) * 3600),
                                    avgOutdoor: avgOut, minOutdoor: avgOut - 9, maxOutdoor: avgOut + 10,

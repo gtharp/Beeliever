@@ -50,7 +50,9 @@ func draw(size: CGFloat) -> Data {
     return rep.representation(using: .png, properties: [:])!
 }
 
-for base in [16, 32, 128, 256, 512] {
+// Menu bar app (no Dock icon): keep crisp Retina sizes up to 512px (256@2x),
+// avoiding the ~450 KB 1024px bitmap bloat in AppIcon.icns.
+for base in [16, 32, 128, 256] {
     for scale in [1, 2] {
         let px = CGFloat(base * scale)
         let name = scale == 1 ? "icon_\(base)x\(base).png" : "icon_\(base)x\(base)@2x.png"

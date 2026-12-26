@@ -283,6 +283,8 @@ struct MatrixWindowChrome: NSViewRepresentable {
                 setPopoverBordersHidden(false, in: window.contentView?.superview, excludingAncestorOf: view)
             }
         } else {
+            window.styleMask.insert(.resizable)
+            window.minSize = NSSize(width: 440, height: 340)
             if isMatrix {
                 window.appearance = NSAppearance(named: .darkAqua)
                 window.backgroundColor = .black
@@ -340,6 +342,57 @@ struct MatrixWindowChrome: NSViewRepresentable {
                 }
             }
         }
+    }
+}
+
+/// Interactive drag handle for resizing the MenuBarExtra popover window.
+/// Double-click resets to the default 400×640 size.
+struct PopoverResizeGrip: View {
+    @Environment(\.appTheme) private var theme
+    @Binding var width: Double
+    @Binding var height: Double
+    var onCommit: (Double, Double) -> Void
+
+    @State private var startSize: CGSize?
+    @State private var hovering = false
+
+    var body: some View {
+        let color: Color = theme.isMatrix
+            ? (hovering ? Theme.Matrix.greenHi : Theme.Matrix.greenDim)
+            : (hovering ? Color.primary.opacity(0.6) : Color.primary.opacity(0.22))
+
+        Canvas { ctx, size in
+            for offset in stride(from: CGFloat(4), through: 10, by: 3) {
+                var p = Path()
+                p.move(to: CGPoint(x: size.width - offset, y: size.height - 1))
+                p.addLine(to: CGPoint(x: size.width - 1, y: size.height - offset))
+                ctx.stroke(p, with: .color(color), lineWidth: 1.2)
+            }
+        }
+        .frame(width: 14, height: 14)
+        .padding(4)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .help("Drag to resize (double-click to reset)")
+        .onTapGesture(count: 2) {
+            width = Preferences.defaultPopoverWidth
+            height = Preferences.defaultPopoverHeight
+            onCommit(width, height)
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    if startSize == nil { startSize = CGSize(width: width, height: height) }
+                    guard let base = startSize else { return }
+                    let maxH = min(Preferences.maxPopoverHeight, Double((NSScreen.main?.visibleFrame.height ?? 900) - 48))
+                    width = min(max(base.width + value.translation.width, Preferences.minPopoverWidth), Preferences.maxPopoverWidth)
+                    height = min(max(base.height + value.translation.height, Preferences.minPopoverHeight), max(Preferences.minPopoverHeight, maxH))
+                }
+                .onEnded { _ in
+                    startSize = nil
+                    onCommit(width, height)
+                }
+        )
     }
 }
 

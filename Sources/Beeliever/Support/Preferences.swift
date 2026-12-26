@@ -73,6 +73,15 @@ final class Preferences {
     var gasPricePerCCF: Double { didSet { d.set(gasPricePerCCF, forKey: "gasPricePerCCF") } }
     var blowerKW: Double { didSet { d.set(blowerKW, forKey: "blowerKW") } }
     var demoMode: Bool { didSet { d.set(demoMode, forKey: "demoMode") } }
+    var popoverWidth: Double { didSet { d.set(popoverWidth, forKey: "popoverWidth") } }
+    var popoverHeight: Double { didSet { d.set(popoverHeight, forKey: "popoverHeight") } }
+
+    static let defaultPopoverWidth = 400.0
+    static let defaultPopoverHeight = 640.0
+    static let minPopoverWidth = 340.0
+    static let maxPopoverWidth = 760.0
+    static let minPopoverHeight = 420.0
+    static let maxPopoverHeight = 1000.0
 
     static let defaultBaseURL = "https://app.beestat.io/api/"
 
@@ -94,6 +103,10 @@ final class Preferences {
         gasPricePerCCF = d.object(forKey: "gasPricePerCCF") as? Double ?? 1.30
         blowerKW = d.object(forKey: "blowerKW") as? Double ?? 0.5
         demoMode = d.object(forKey: "demoMode") as? Bool ?? false
+        let savedW = d.object(forKey: "popoverWidth") as? Double ?? Self.defaultPopoverWidth
+        let savedH = d.object(forKey: "popoverHeight") as? Double ?? Self.defaultPopoverHeight
+        popoverWidth = min(max(savedW, Self.minPopoverWidth), Self.maxPopoverWidth)
+        popoverHeight = min(max(savedH, Self.minPopoverHeight), Self.maxPopoverHeight)
     }
 
     var resolvedBaseURL: URL {
