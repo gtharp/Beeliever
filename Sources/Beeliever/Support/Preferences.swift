@@ -29,10 +29,12 @@ enum TempUnitPref: String, CaseIterable, Identifiable {
 enum MenuBarStyle: String, CaseIterable, Identifiable {
     case pill, minimal
     var id: String { rawValue }
-    var label: String {
-        switch self {
-        case .pill: return "Colored pill when running"
-        case .minimal: return "Monochrome"
+    var label: String { label(for: .ecobee) }
+    func label(for theme: AppTheme) -> String {
+        switch (theme, self) {
+        case (.matrix, .pill): return "Green / amber (transparent)"
+        case (.ecobee, .pill): return "Colored pill when running"
+        case (_, .minimal): return "Monochrome"
         }
     }
 }

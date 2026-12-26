@@ -37,9 +37,10 @@ struct DashboardView: View {
                 .padding(.vertical, isMatrix ? 11 : 9)
         }
         .frame(width: 400)
-        .background(isMatrix ? Theme.Matrix.bg : Color.clear)
+        .background((isMatrix ? Theme.Matrix.bg : Color.clear).ignoresSafeArea())
+        .background(MatrixWindowChrome(isMatrix: isMatrix, isPopover: true))
         .overlay {
-            if isMatrix { ScanlineOverlay() }
+            if isMatrix { ScanlineOverlay().ignoresSafeArea() }
         }
         .environment(\.appTheme, prefs.theme)
         .preferredColorScheme(isMatrix ? .dark : nil)
@@ -70,6 +71,7 @@ private struct HeaderBar: View {
     @Environment(Store.self) private var store
     @Environment(Preferences.self) private var prefs
     var animateCursor = true
+    @State private var hoveringTitle = false
 
     var body: some View {
         if prefs.theme.isMatrix {
@@ -106,8 +108,9 @@ private struct HeaderBar: View {
                             .tracking(0.8)
                             .foregroundStyle(Theme.Matrix.greenHi)
                     }
-                    MatrixCursor(animate: animateCursor)
+                    MatrixCursor(animate: animateCursor, paused: hoveringTitle)
                 }
+                .onHover { hoveringTitle = $0 }
                 Text(prefs.demoMode ? "LINK:DEMO // RAW_TELEMETRY" : "LINK:BEESTAT // RAW_TELEMETRY")
                     .font(.system(size: 9.5, weight: .regular, design: .monospaced))
                     .tracking(0.8)
