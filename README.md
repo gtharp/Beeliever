@@ -28,6 +28,7 @@ A native macOS menu bar app for your ecobee thermostat, powered by [beestat](htt
   - 7-day and 30-day runtime bars, plus a runtime-vs-outdoor-temperature scatter with a trend line
   - Room sensor tiles with 24-hour sparklines, occupancy, and warmest/coolest room
   - Insights: cycle count, longest cycle, estimated energy cost, weather sensitivity, filter life
+  - **Themes:** switch between the default Ecobee look and **Matrix // Raw** (borderless jet-black terminal UI in phosphor green & CRT amber) right from the header or Settings
 
 Beeliever only displays information. It can't change your thermostat's settings.
 
@@ -64,7 +65,7 @@ To update, download the new zip, quit Beeliever, then drag the new version into 
 ## Settings (gear icon)
 
 - **Connection:** API key (stored in your keychain), server URL, refresh interval, demo mode, open at login
-- **Display:** °F or °C, pill or monochrome menu bar, optional runtime and outdoor temperature in the menu bar
+- **Display:** theme (Ecobee or Matrix // Raw), °F or °C, pill or monochrome menu bar, optional runtime and outdoor temperature in the menu bar
 - **Energy cost:** electricity $/kWh and AC kW draw; heat source (detected from the thermostat, or set by hand). A gas furnace is priced from its BTU input, $/ccf and blower kW; electric heat from its kW draw.
 - **Updates:** installed version, check for updates, weekly check on or off
 
