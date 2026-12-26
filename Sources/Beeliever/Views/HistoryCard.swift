@@ -78,15 +78,12 @@ private struct DayChart: View {
 
     var body: some View {
         let isMatrix = theme.isMatrix
-        let cutoff = Date().addingTimeInterval(-24 * 3600)
-        let samples = store.snapshot.runtime.filter { $0.date >= cutoff }
-        let temps = samples.flatMap {
-            [$0.indoorTemperature, $0.outdoorTemperature,
-             showsCool($0) ? $0.setpointCool : nil, showsHeat($0) ? $0.setpointHeat : nil]
-        }.compactMap { store.temp($0) }
-        let anyHeat = samples.contains(where: showsHeat), anyCool = samples.contains(where: showsCool)
-        let lo = (temps.min() ?? 60) - 1.5, hi = (temps.max() ?? 90) + 1.5
-        let active = samples.filter { $0.anyConditioning > 0 }
+        let s = store.stats
+        let samples = s.day24Samples
+        let anyHeat = s.day24AnyHeat, anyCool = s.day24AnyCool
+        let lo = (store.temp(s.day24MinTempF) ?? 60) - 1.5
+        let hi = (store.temp(s.day24MaxTempF) ?? 90) + 1.5
+        let active = s.day24Active
         let pick = pickedDate.flatMap { d in samples.first { $0.date == d } }
 
         let indoorColor: Color = isMatrix ? Theme.Matrix.greenHi : .primary
@@ -317,7 +314,7 @@ private struct WeekChart: View {
         let pickDay = pickedDay.flatMap { key in week.first { $0.dateString == key } }
         let highs = Dictionary(week.compactMap { d in d.maxOutdoor.map { (d.dateString, $0) } },
                                uniquingKeysWith: { a, _ in a })
-        let fmt = Fmt.ymd(in: s.calendar.timeZone)
+        let cal = s.calendar
         let gridColor: Color = isMatrix ? Theme.Matrix.greenFaint : Color.primary.opacity(0.06)
 
         VStack(alignment: .leading, spacing: 8) {
@@ -396,7 +393,7 @@ private struct WeekChart: View {
             .frame(height: 160)
             .padding(.bottom, 14)
             .onChange(of: hover) { _, d in
-                let key = d.map { fmt.string(from: $0) }
+                let key = d.map { Fmt.ymdString(from: $0, calendar: cal) }
                 if key != pickedDay { pickedDay = key }
             }
 
@@ -465,7 +462,7 @@ private struct MonthChart: View {
         let s = store.stats
         let month = s.month
         let pickDay = pickedDay.flatMap { key in month.first { $0.dateString == key } }
-        let fmt = Fmt.ymd(in: s.calendar.timeZone)
+        let cal = s.calendar
         let total = month.reduce(0) { $0 + $1.cool + $1.heat + $1.aux }
         let gridColor: Color = isMatrix ? Theme.Matrix.greenFaint : Color.primary.opacity(0.06)
 
@@ -496,7 +493,7 @@ private struct MonthChart: View {
             .chartLegend(.hidden)
             .chartXSelection(value: $hover)
             .onChange(of: hover) { _, d in
-                let key = d.map { fmt.string(from: $0) }
+                let key = d.map { Fmt.ymdString(from: $0, calendar: cal) }
                 if key != pickedDay { pickedDay = key }
             }
             .chartXAxis {

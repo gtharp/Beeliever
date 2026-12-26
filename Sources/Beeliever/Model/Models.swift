@@ -50,7 +50,7 @@ struct FilterInfo: Identifiable, Equatable {
         if lifeUnits == "hour" {
             return Double(runtimeSeconds) / 3600 / life
         }
-        if lifeUnits == "month", let lastChanged, let date = Fmt.ymd.date(from: lastChanged) {
+        if lifeUnits == "month", let lastChanged, let date = Fmt.ymdDate(lastChanged, calendar: Fmt.utcCalendar) {
             let months = Date().timeIntervalSince(date) / (30.44 * 86400)
             return months / life
         }
@@ -215,36 +215,83 @@ struct DaySummary: Identifiable, Equatable {
 // MARK: - Parsing
 
 enum Fmt {
-    static let iso: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f
+    static let utcCalendar: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(secondsFromGMT: 0)!
+        return c
     }()
 
-    static let ymd: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "yyyy-MM-dd"
-        return f
-    }()
-
-    static func ymd(in tz: TimeZone) -> DateFormatter {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = tz
-        f.dateFormat = "yyyy-MM-dd"
-        return f
+    static func calendar(in tz: TimeZone) -> Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = tz
+        return c
     }
 
+    /// Zero-allocation "YYYY-MM-DD" formatting in a given calendar.
+    static func ymdString(from date: Date, calendar: Calendar) -> String {
+        let comps = calendar.dateComponents([.year, .month, .day], from: date)
+        let y = comps.year ?? 0, m = comps.month ?? 0, d = comps.day ?? 0
+        return "\(y)-\(m < 10 ? "0" : "")\(m)-\(d < 10 ? "0" : "")\(d)"
+    }
+
+    /// Zero-allocation "YYYY-MM-DD" parsing into start-of-day in a given calendar.
+    static func ymdDate(_ s: String, calendar: Calendar) -> Date? {
+        let bytes = Array(s.utf8)
+        guard bytes.count >= 10, bytes[4] == 45, bytes[7] == 45,
+              let y = parseInt(bytes, 0, 4),
+              let m = parseInt(bytes, 5, 2),
+              let d = parseInt(bytes, 8, 2) else { return nil }
+        return calendar.date(from: DateComponents(year: y, month: m, day: d))
+    }
+
+    /// Fast zero-allocation parser for MySQL UTC ("YYYY-MM-DD HH:MM:SS") and
+    /// ISO-8601 ("YYYY-MM-DDTHH:MM:SSZ" / "+HH:MM") timestamps.
     static func date(_ s: String?) -> Date? {
         guard let s else { return nil }
-        if let d = iso.date(from: s) { return d }
-        // "2026-11-26 14:05:00" (UTC) as stored in MySQL
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(identifier: "UTC")
-        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return f.date(from: s)
+        let b = Array(s.utf8)
+        guard b.count >= 19,
+              b[4] == 45, b[7] == 45,
+              (b[10] == 32 || b[10] == 84), // ' ' or 'T'
+              b[13] == 58, b[16] == 58,
+              let y = parseInt(b, 0, 4),
+              let m = parseInt(b, 5, 2),
+              let d = parseInt(b, 8, 2),
+              let hh = parseInt(b, 11, 2),
+              let mm = parseInt(b, 14, 2),
+              let ss = parseInt(b, 17, 2)
+        else { return nil }
+
+        var tzOffset = 0
+        if b.count >= 25, (b[19] == 43 || b[19] == 45), b[22] == 58,
+           let oh = parseInt(b, 20, 2), let om = parseInt(b, 23, 2) {
+            let sign = b[19] == 43 ? 1 : -1
+            tzOffset = sign * (oh * 3600 + om * 60)
+        }
+        let days = daysFromCivil(y: y, m: m, d: d)
+        let epoch = days * 86_400 + hh * 3600 + mm * 60 + ss - tzOffset
+        return Date(timeIntervalSince1970: TimeInterval(epoch))
+    }
+
+    @inline(__always)
+    private static func parseInt(_ b: [UInt8], _ start: Int, _ len: Int) -> Int? {
+        var v = 0
+        for i in start..<(start + len) {
+            let c = b[i]
+            guard c >= 48 && c <= 57 else { return nil }
+            v = v * 10 + Int(c - 48)
+        }
+        return v
+    }
+
+    /// Howard Hinnant's civil-from-days formula: days since 1970-01-01.
+    @inline(__always)
+    private static func daysFromCivil(y: Int, m: Int, d: Int) -> Int {
+        let yr = y - (m <= 2 ? 1 : 0)
+        let era = (yr >= 0 ? yr : yr - 399) / 400
+        let yoe = yr - era * 400
+        let doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146_097 + doe - 719_468
     }
 }
 
@@ -331,8 +378,8 @@ extension SensorSample {
 }
 
 extension DaySummary {
-    init?(json j: JSON, timeZone: TimeZone) {
-        guard let ds = j["date"].string, let date = Fmt.ymd(in: timeZone).date(from: ds) else { return nil }
+    init?(json j: JSON, calendar: Calendar) {
+        guard let ds = j["date"].string, let date = Fmt.ymdDate(ds, calendar: calendar) else { return nil }
         dateString = ds
         self.date = date
         cool = (j["sum_compressor_cool_1"].int ?? 0) + (j["sum_compressor_cool_2"].int ?? 0)

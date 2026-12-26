@@ -12,10 +12,17 @@ struct MenuBarLabel: View {
     }
 
     @MainActor
+    private static var cacheKey: String?
+    @MainActor
+    private static var cachedImage: NSImage?
+
+    @MainActor
     private func render() -> NSImage {
         let t = store.snapshot.thermostat
         let activity = t?.activity ?? .idle
         let tempText = t.map { store.tempString($0.temperature) } ?? "--°"
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        let isDarkBar = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) != .aqua
 
         if prefs.theme.isMatrix {
             var payload = "\(matrixTag(activity, hasError: t == nil && store.lastError != nil)) \(tempText)"
@@ -26,13 +33,16 @@ struct MenuBarLabel: View {
                 payload += " " + Dur.short(store.stats.todayConditioning)
             }
             let colored = prefs.menuBarStyle == .pill
-            let isDarkBar = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) != .aqua
+            let key = "M|\(payload)|\(activity)|\(colored)|\(isDarkBar)|\(scale)"
+            if key == Self.cacheKey, let img = Self.cachedImage { return img }
             let content = MatrixMenuBarContent(text: "[\(payload)]", activity: activity, colored: colored, isDarkBar: isDarkBar)
             let renderer = ImageRenderer(content: content)
-            renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
+            renderer.scale = scale
             let image = renderer.nsImage ?? NSImage(systemSymbolName: "terminal", accessibilityDescription: nil)!
             image.isTemplate = !colored
             image.accessibilityDescription = "\(payload), \(activity.label)"
+            Self.cacheKey = key
+            Self.cachedImage = image
             return image
         }
 
@@ -48,12 +58,16 @@ struct MenuBarLabel: View {
         }
 
         let pill = prefs.menuBarStyle == .pill && activity.isRunning
+        let key = "E|\(symbol)|\(text)|\(activity)|\(pill)|\(scale)"
+        if key == Self.cacheKey, let img = Self.cachedImage { return img }
         let content = MenuBarContent(symbol: symbol, text: text, activity: activity, pill: pill)
         let renderer = ImageRenderer(content: content)
-        renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
+        renderer.scale = scale
         let image = renderer.nsImage ?? NSImage(systemSymbolName: "thermometer.medium", accessibilityDescription: nil)!
         image.isTemplate = !pill
         image.accessibilityDescription = "\(text), \(activity.label)"
+        Self.cacheKey = key
+        Self.cachedImage = image
         return image
     }
 

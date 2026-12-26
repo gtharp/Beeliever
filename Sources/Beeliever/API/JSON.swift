@@ -3,7 +3,7 @@ import Foundation
 /// A loose JSON value. beestat's PHP backend returns DECIMAL columns as
 /// strings, booleans as 0/1, and lots of nulls, so the models are mapped by
 /// hand from this rather than with strict Codable.
-enum JSON: Decodable, Sendable {
+enum JSON: Sendable {
     case null
     case bool(Bool)
     case number(Double)
@@ -11,15 +11,37 @@ enum JSON: Decodable, Sendable {
     case array([JSON])
     case object([String: JSON])
 
-    init(from decoder: Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        if c.decodeNil() { self = .null }
-        else if let b = try? c.decode(Bool.self) { self = .bool(b) }
-        else if let n = try? c.decode(Double.self) { self = .number(n) }
-        else if let s = try? c.decode(String.self) { self = .string(s) }
-        else if let a = try? c.decode([JSON].self) { self = .array(a) }
-        else if let o = try? c.decode([String: JSON].self) { self = .object(o) }
-        else { self = .null }
+    /// Fast zero-exception parser backed by Foundation's C JSON parser.
+    static func parse(data: Data) throws -> JSON {
+        let raw = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        return from(raw)
+    }
+
+    private static let cfBoolTypeID = CFBooleanGetTypeID()
+
+    private static func from(_ any: Any) -> JSON {
+        switch any {
+        case is NSNull:
+            return .null
+        case let s as String:
+            return .string(s)
+        case let n as NSNumber:
+            if CFGetTypeID(n) == cfBoolTypeID {
+                return .bool(n.boolValue)
+            }
+            return .number(n.doubleValue)
+        case let arr as [Any]:
+            var out: [JSON] = []
+            out.reserveCapacity(arr.count)
+            for item in arr { out.append(from(item)) }
+            return .array(out)
+        case let dict as [String: Any]:
+            var out: [String: JSON] = Dictionary(minimumCapacity: dict.count)
+            for (k, v) in dict { out[k] = from(v) }
+            return .object(out)
+        default:
+            return .null
+        }
     }
 
     subscript(key: String) -> JSON {
