@@ -90,64 +90,69 @@ enum Snapshotter {
         Task {
             await store.refresh()
             await updates.checkIfDue()
-            let savedTheme = prefs.theme
-            let savedStyle = prefs.menuBarStyle
-            defer {
-                prefs.theme = savedTheme
-                prefs.menuBarStyle = savedStyle
-            }
+            render(store: store, prefs: prefs, updates: updates, to: path)
+            NSApp.terminate(nil)
+        }
+    }
 
-            prefs.theme = .ecobee
-            prefs.menuBarStyle = .pill
-            for scheme in [ColorScheme.dark, .light] {
-                let view = DashboardView(scrollable: false)
-                    .environment(store)
-                    .environment(prefs)
-                    .environment(updates)
-                    .background(scheme == .dark ? Color(white: 0.13) : Color(white: 0.95))
-                    .environment(\.colorScheme, scheme)
-                let renderer = ImageRenderer(content: view)
-                renderer.scale = 2
-                let out = scheme == .dark ? path : path.replacingOccurrences(of: ".png", with: "-light.png")
-                if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
-                   let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) {
-                    try? png.write(to: URL(fileURLWithPath: out))
-                    print("wrote \(out)")
-                }
-            }
-            let label = ImageRenderer(content: MenuBarLabel(store: store, prefs: prefs).padding(4).background(Color(white: 0.85)))
-            label.scale = 3
-            if let image = label.nsImage, let tiff = image.tiffRepresentation,
-               let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) {
-                let out = path.replacingOccurrences(of: ".png", with: "-menubar.png")
-                try? png.write(to: URL(fileURLWithPath: out))
-                print("wrote \(out)")
-            }
+    /// Switches themes to render each one, then puts the user's choice back.
+    /// Must return before the app terminates, or the `defer` never runs.
+    static func render(store: Store, prefs: Preferences, updates: UpdateChecker, to path: String) {
+        let savedTheme = prefs.theme
+        let savedStyle = prefs.menuBarStyle
+        defer {
+            prefs.theme = savedTheme
+            prefs.menuBarStyle = savedStyle
+        }
 
-            prefs.theme = .matrix
-            let matrixView = DashboardView(scrollable: false)
+        prefs.theme = .ecobee
+        prefs.menuBarStyle = .pill
+        for scheme in [ColorScheme.dark, .light] {
+            let view = DashboardView(scrollable: false)
                 .environment(store)
                 .environment(prefs)
                 .environment(updates)
-                .environment(\.colorScheme, .dark)
-            let matrixRenderer = ImageRenderer(content: matrixView)
-            matrixRenderer.scale = 2
-            if let image = matrixRenderer.nsImage, let tiff = image.tiffRepresentation,
+                .background(scheme == .dark ? Color(white: 0.13) : Color(white: 0.95))
+                .environment(\.colorScheme, scheme)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 2
+            let out = scheme == .dark ? path : path.replacingOccurrences(of: ".png", with: "-light.png")
+            if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
                let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) {
-                let out = path.replacingOccurrences(of: ".png", with: "-matrix.png")
                 try? png.write(to: URL(fileURLWithPath: out))
                 print("wrote \(out)")
             }
-            let matrixLabel = ImageRenderer(content: MenuBarLabel(store: store, prefs: prefs).padding(4).background(Color(white: 0.12)))
-            matrixLabel.scale = 3
-            if let image = matrixLabel.nsImage, let tiff = image.tiffRepresentation,
-               let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) {
-                let out = path.replacingOccurrences(of: ".png", with: "-matrix-menubar.png")
-                try? png.write(to: URL(fileURLWithPath: out))
-                print("wrote \(out)")
-            }
+        }
+        let label = ImageRenderer(content: MenuBarLabel(store: store, prefs: prefs).padding(4).background(Color(white: 0.85)))
+        label.scale = 3
+        if let image = label.nsImage, let tiff = image.tiffRepresentation,
+           let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) {
+            let out = path.replacingOccurrences(of: ".png", with: "-menubar.png")
+            try? png.write(to: URL(fileURLWithPath: out))
+            print("wrote \(out)")
+        }
 
-            NSApp.terminate(nil)
+        prefs.theme = .matrix
+        let matrixView = DashboardView(scrollable: false)
+            .environment(store)
+            .environment(prefs)
+            .environment(updates)
+            .environment(\.colorScheme, .dark)
+        let matrixRenderer = ImageRenderer(content: matrixView)
+        matrixRenderer.scale = 2
+        if let image = matrixRenderer.nsImage, let tiff = image.tiffRepresentation,
+           let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) {
+            let out = path.replacingOccurrences(of: ".png", with: "-matrix.png")
+            try? png.write(to: URL(fileURLWithPath: out))
+            print("wrote \(out)")
+        }
+        let matrixLabel = ImageRenderer(content: MenuBarLabel(store: store, prefs: prefs).padding(4).background(Color(white: 0.12)))
+        matrixLabel.scale = 3
+        if let image = matrixLabel.nsImage, let tiff = image.tiffRepresentation,
+           let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) {
+            let out = path.replacingOccurrences(of: ".png", with: "-matrix-menubar.png")
+            try? png.write(to: URL(fileURLWithPath: out))
+            print("wrote \(out)")
         }
     }
 }

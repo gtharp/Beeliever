@@ -92,6 +92,8 @@ The app speaks the same API either way.
 - Swift Package, macOS 14+. No Xcode project is needed: `swift build`, or open `Package.swift` in Xcode.
 - With only the Command Line Tools installed, build against the macOS 26 SDK
   (`build_app.sh` handles this). The macOS 27 SDK's SwiftUI `@State` macro needs a plugin that ships with Xcode.
+- `swift test` runs the tests (needs Xcode). They use a fake beestat server and in-memory settings, so they
+  never touch your API key, preferences or the network.
 - `Beeliever --demo --snapshot out.png` renders the dashboard to PNG files (dark, light, menu bar) and quits.
   `--settings-snapshot out.png` renders each Settings tab in a real window.
 - The API is a POST of JSON to `https://app.beestat.io/api/`:
