@@ -31,6 +31,10 @@ enum BeestatError: LocalizedError {
 struct BeestatClient: Sendable {
     var baseURL: URL
     var apiKey: String
+    var transport: Transport = { try await BeestatClient.session.data(for: $0) }
+
+    /// Sends one request. Tests swap this for a fake server.
+    typealias Transport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
     /// The backend caps batch size; stay well under it.
     static let maxBatch = 8
@@ -102,7 +106,7 @@ struct BeestatClient: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await Self.session.data(for: request)
+        let (data, response) = try await transport(request)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw BeestatError.http(http.statusCode)
         }

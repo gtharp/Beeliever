@@ -9,6 +9,12 @@ let package = Package(
             name: "Beeliever",
             path: "Sources/Beeliever",
             swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
+            name: "BeelieverTests",
+            dependencies: ["Beeliever"],
+            path: "Tests/BeelieverTests",
+            swiftSettings: [.swiftLanguageMode(.v5)]
         )
     ]
 )

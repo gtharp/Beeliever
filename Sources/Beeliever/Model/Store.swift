@@ -25,6 +25,7 @@ final class Store {
     private(set) var lastUpdated: Date?
     private(set) var lastError: String?
 
+    @ObservationIgnored private let transport: BeestatClient.Transport?
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var lastSyncRequest: Date?
     /// Daily summaries settle shortly after midnight, then hold for the day (today
@@ -46,8 +47,9 @@ final class Store {
         var thermostatId: Int
     }
 
-    init(prefs: Preferences) {
+    init(prefs: Preferences, transport: BeestatClient.Transport? = nil) {
         self.prefs = prefs
+        self.transport = transport
         if prefs.demoMode || CommandLine.arguments.contains("--demo") { apply(DemoData.make()) }
     }
 
@@ -110,7 +112,8 @@ final class Store {
         let sameAccount = loadedAccount == source.account
         if !sameAccount { lastSyncRequest = nil }
 
-        let client = BeestatClient(baseURL: source.account.baseURL, apiKey: source.account.apiKey)
+        var client = BeestatClient(baseURL: source.account.baseURL, apiKey: source.account.apiKey)
+        if let transport { client.transport = transport }
         let shouldSync = lastSyncRequest.map { Date().timeIntervalSince($0) > 170 } ?? true
         if shouldSync { lastSyncRequest = Date() }
         let useCache = sameAccount && !forceSummary
