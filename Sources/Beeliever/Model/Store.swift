@@ -27,9 +27,24 @@ final class Store {
 
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var lastSyncRequest: Date?
-    /// Daily summaries only change once per calendar day (today is built from live 5m intervals).
+    /// Daily summaries settle shortly after midnight, then hold for the day (today
+    /// is built from live 5m intervals). nil until they have settled.
     @ObservationIgnored private var cachedSummaryKey: String?
     @ObservationIgnored private var cachedDays: [DaySummary] = []
+    @ObservationIgnored private var running: (source: Source, task: Task<Void, Never>)?
+    /// The account the current snapshot came from. nil for demo data.
+    @ObservationIgnored private var loadedAccount: Account?
+
+    private struct Account: Equatable {
+        var baseURL: URL
+        var apiKey: String
+    }
+
+    /// The settings that decide what a refresh fetches.
+    private struct Source: Equatable {
+        var account: Account
+        var thermostatId: Int
+    }
 
     init(prefs: Preferences) {
         self.prefs = prefs
@@ -55,51 +70,82 @@ final class Store {
         if Date().timeIntervalSince(lastUpdated) > 60 { Task { await refresh() } }
     }
 
+    /// Returns once data for the current settings has loaded or failed. Joins a
+    /// refresh already running for the same settings; replaces one that isn't.
     func refresh(forceSummary: Bool = false) async {
         if prefs.demoMode || CommandLine.arguments.contains("--demo") {
+            cancelRunning()
             apply(DemoData.make())
+            loadedAccount = nil
             lastUpdated = Date()
             lastError = nil
             return
         }
         guard prefs.hasKey else {
+            cancelRunning()
             lastError = BeestatError.missingKey.errorDescription
             return
         }
-        guard !isLoading else { return }
-        isLoading = true
-        defer { isLoading = false }
 
-        let client = BeestatClient(baseURL: prefs.resolvedBaseURL, apiKey: prefs.apiKey)
+        let source = Source(account: Account(baseURL: prefs.resolvedBaseURL, apiKey: prefs.apiKey),
+                            thermostatId: prefs.selectedThermostatId)
+        if running?.source != source {
+            cancelRunning()
+            isLoading = true
+            running = (source, Task { await load(source, forceSummary: forceSummary) })
+        }
+        // Loops in case the refresh being waited on is itself replaced.
+        while let running { await running.task.value }
+    }
+
+    private func cancelRunning() {
+        running?.task.cancel()
+        running = nil
+        isLoading = false
+    }
+
+    private func load(_ source: Source, forceSummary: Bool) async {
+        // Thermostat ids and cached days only mean something within one account:
+        // beestat rejects the whole request if it names someone else's thermostat.
+        let sameAccount = loadedAccount == source.account
+        if !sameAccount { lastSyncRequest = nil }
+
+        let client = BeestatClient(baseURL: source.account.baseURL, apiKey: source.account.apiKey)
         let shouldSync = lastSyncRequest.map { Date().timeIntervalSince($0) > 170 } ?? true
         if shouldSync { lastSyncRequest = Date() }
+        let useCache = sameAccount && !forceSummary
 
-        let selectedId = prefs.selectedThermostatId
-        let costConfig = CostConfig(prefs: prefs)
-        let prevThermostat = snapshot.thermostat
-        let prevSensorIds = snapshot.sensors.map(\.id)
-        let prevSummaryKey = forceSummary ? nil : cachedSummaryKey
-        let prevDays = forceSummary ? [] : cachedDays
-
+        let result: Result<FetchResult, Error>
         do {
             // Run networking, JSON parsing, sorting, and Stats computation off MainActor.
-            let result = try await Self.fetchAndCompute(
+            result = .success(try await Self.fetchAndCompute(
                 client: client,
                 shouldSync: shouldSync,
-                selectedThermostatId: selectedId,
-                costConfig: costConfig,
-                prevThermostat: prevThermostat,
-                prevSensorIds: prevSensorIds,
-                prevSummaryKey: prevSummaryKey,
-                prevDays: prevDays
-            )
-            cachedSummaryKey = result.summaryKey
-            cachedDays = result.days
-            snapshot = result.snapshot
-            stats = result.stats
+                selectedThermostatId: source.thermostatId,
+                costConfig: CostConfig(prefs: prefs),
+                prevThermostat: sameAccount ? snapshot.thermostat : nil,
+                prevSensorIds: sameAccount ? snapshot.sensors.map(\.id) : [],
+                prevSummaryKey: useCache ? cachedSummaryKey : nil,
+                prevDays: useCache ? cachedDays : []
+            ))
+        } catch {
+            result = .failure(error)
+        }
+
+        // Replaced by a newer refresh, which now owns all of this state.
+        guard !Task.isCancelled else { return }
+        running = nil
+        isLoading = false
+        switch result {
+        case .success(let fetched):
+            loadedAccount = source.account
+            cachedSummaryKey = fetched.summaryKey
+            cachedDays = fetched.days
+            snapshot = fetched.snapshot
+            stats = fetched.stats
             lastUpdated = Date()
             lastError = nil
-        } catch {
+        case .failure(let error):
             lastError = error.localizedDescription
         }
     }
@@ -107,7 +153,8 @@ final class Store {
     private struct FetchResult: Sendable {
         var snapshot: Snapshot
         var stats: Stats
-        var summaryKey: String
+        /// nil while the daily summaries can still change, so they get fetched again.
+        var summaryKey: String?
         var days: [DaySummary]
     }
 
@@ -237,8 +284,15 @@ final class Store {
                 .sorted { $0.date < $1.date }
         }
 
+        // ecobee's data lags, so just after midnight yesterday's total is still
+        // short. beestat finishes yesterday in the same pass that creates today's
+        // row, so the summaries are safe to cache once that row exists.
+        let today = Fmt.ymdString(from: Date(), calendar: cal)
+        let settled = parsedDays.contains { $0.dateString == today }
+
         let computedStats = Stats(snapshot: snap, costConfig: costConfig)
-        return FetchResult(snapshot: snap, stats: computedStats, summaryKey: summaryKey, days: parsedDays)
+        return FetchResult(snapshot: snap, stats: computedStats,
+                           summaryKey: settled ? summaryKey : nil, days: parsedDays)
     }
 
     private nonisolated static func buildHistoryCalls(thermostatId: Int, sensorIds: [Int], includeSummary: Bool) -> [APICall] {

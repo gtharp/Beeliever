@@ -1,0 +1,37 @@
+name: Bug report
+description: Something in Beeliever isn't working
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "**Don't include your beestat API key.** Issues are public, and the key works like a password."
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and any error message. Screenshots help.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Beeliever version
+      description: Shown in Settings → Updates.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+    validations:
+      required: true
+  - type: dropdown
+    id: server
+    attributes:
+      label: beestat server
+      options:
+        - app.beestat.io
+        - Self-hosted
+        - Demo mode
+    validations:
+      required: true

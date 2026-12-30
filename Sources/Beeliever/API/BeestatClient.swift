@@ -40,7 +40,8 @@ struct BeestatClient: Sendable {
         config.timeoutIntervalForRequest = 30
         config.httpMaximumConnectionsPerHost = 6
         config.urlCache = nil
-        config.httpAdditionalHeaders = ["User-Agent": "Beeliever-macOS/1.2"]
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+        config.httpAdditionalHeaders = ["User-Agent": "Beeliever-macOS/\(version)"]
         return URLSession(configuration: config)
     }()
 

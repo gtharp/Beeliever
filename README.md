@@ -15,6 +15,9 @@ A native macOS menu bar app for your ecobee thermostat, powered by [beestat](htt
   <img src="docs/today.png" alt="Current temperature, cooling status and today's runtime" width="360">
   <img src="docs/rooms.png" alt="Room sensors and insights" width="360">
 </p>
+<p align="center">
+  <img src="docs/matrix.png" alt="The Matrix // Raw theme: green and amber terminal-style status, runtime and 24-hour chart" width="360">
+</p>
 
 *Screenshots show parts of the dashboard with demo data.*
 
@@ -29,6 +32,7 @@ A native macOS menu bar app for your ecobee thermostat, powered by [beestat](htt
   - Room sensor tiles with 24-hour sparklines, occupancy, and warmest/coolest room
   - Insights: cycle count, longest cycle, estimated energy cost, weather sensitivity, filter life
   - **Themes:** switch between the default Ecobee look and **Matrix // Raw** (borderless jet-black terminal UI in phosphor green & CRT amber) right from the header or Settings
+  - **Resizable:** drag the right edge, bottom edge or bottom-right corner. Room tiles reflow as it widens, and the size is remembered. Double-click the corner to reset it.
 
 Beeliever only displays information. It can't change your thermostat's settings.
 
