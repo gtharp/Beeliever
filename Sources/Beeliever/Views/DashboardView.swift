@@ -369,6 +369,11 @@ private struct UpdateBanner: View {
     @Environment(\.appTheme) private var theme
     var version: String
 
+    private var help: String {
+        if case .notInstalled(let reason) = updates.status { return "\(reason) Click to open the download page on GitHub." }
+        return updates.canInstall ? "Install it and restart Beeliever" : "Open the download page on GitHub"
+    }
+
     var body: some View {
         if theme.isMatrix {
             HStack(spacing: 8) {
@@ -379,13 +384,14 @@ private struct UpdateBanner: View {
                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(Theme.Matrix.greenHi)
                 Spacer(minLength: 0)
-                Button { NSWorkspace.shared.open(UpdateChecker.releasesPage) } label: {
-                    Text("[GET]")
+                Button { Task { await updates.update() } } label: {
+                    Text(updates.status == .installing ? "[UPDATING...]" : updates.canInstall ? "[UPDATE]" : "[GET]")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                         .foregroundStyle(Theme.Matrix.greenHi)
                 }
                 .buttonStyle(.plain)
-                .help("Open the download page on GitHub")
+                .disabled(updates.isBusy)
+                .help(help)
                 Button { updates.dismissBanner() } label: {
                     Text("[X]")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
@@ -401,15 +407,16 @@ private struct UpdateBanner: View {
                 Image(systemName: "arrow.down.circle.fill").foregroundStyle(Theme.cool)
                 Text("Beeliever \(version) is available").font(.system(size: 11.5, weight: .medium))
                 Spacer(minLength: 0)
-                Button { NSWorkspace.shared.open(UpdateChecker.releasesPage) } label: {
-                    Text("Download")
+                Button { Task { await updates.update() } } label: {
+                    Text(updates.status == .installing ? "Updating…" : updates.canInstall ? "Update" : "Download")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 9).padding(.vertical, 3)
                         .background(Capsule().fill(Theme.coolDeep))
                 }
                 .buttonStyle(.plain)
-                .help("Open the download page on GitHub")
+                .disabled(updates.isBusy)
+                .help(help)
                 Button { updates.dismissBanner() } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 9, weight: .bold))

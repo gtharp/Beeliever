@@ -47,9 +47,11 @@ No key yet? Click **Try it with demo data** on the welcome screen.
 
 ## Updates
 
-Once a week, Beeliever asks GitHub whether there's a newer version and shows a notice if there is. It never downloads or installs anything itself. You can also check by hand, or turn the weekly check off, in **Settings → Updates**.
+Once a week, Beeliever asks GitHub whether there's a newer version and shows a notice if there is. Nothing is downloaded or installed until you click **Update**. You can also check by hand, or turn the weekly check off, in **Settings → Updates**.
 
-To update, download the new zip, quit Beeliever, then drag the new version into Applications and click **Replace**. Your API key and settings are kept. Version 1.0 doesn't have this check, so update it by hand.
+**Update** downloads the new version, checks that it is signed by the same developer, replaces the app and restarts it. Your API key and settings are kept.
+
+Versions before 1.4 can't update themselves. Download the new zip once, quit Beeliever, then drag the new version into Applications and click **Replace**.
 
 ## Privacy
 
