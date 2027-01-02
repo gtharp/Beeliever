@@ -7,14 +7,12 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "Beeliever",
-            path: "Sources/Beeliever",
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            path: "Sources/Beeliever"
         ),
         .testTarget(
             name: "BeelieverTests",
             dependencies: ["Beeliever"],
-            path: "Tests/BeelieverTests",
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            path: "Tests/BeelieverTests"
         )
     ]
 )

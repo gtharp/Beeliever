@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Live state
 
-struct Weather: Equatable {
+struct Weather: Equatable, Sendable {
     var temperature: Double?
     var high: Double?
     var low: Double?
@@ -25,7 +25,7 @@ struct Weather: Equatable {
     }
 }
 
-struct FilterInfo: Identifiable, Equatable {
+struct FilterInfo: Identifiable, Equatable, Sendable {
     var id: String { key }
     var key: String
     var lastChanged: String?
@@ -48,17 +48,17 @@ struct FilterInfo: Identifiable, Equatable {
     var used: Double? {
         guard let life, life > 0 else { return nil }
         if lifeUnits == "hour" {
-            return Double(runtimeSeconds) / 3600 / life
+            return max(0, Double(runtimeSeconds) / 3600 / life)
         }
         if lifeUnits == "month", let lastChanged, let date = Fmt.ymdDate(lastChanged, calendar: Fmt.utcCalendar) {
-            let months = Date().timeIntervalSince(date) / (30.44 * 86400)
+            let months = max(0, Date().timeIntervalSince(date)) / (30.44 * 86400)
             return months / life
         }
         return nil
     }
 }
 
-enum HVACActivity: Equatable {
+enum HVACActivity: Equatable, Sendable {
     case cooling(stage: Int)
     case heating(stage: Int)
     case auxHeat
@@ -88,7 +88,7 @@ enum HVACActivity: Equatable {
     var isRunning: Bool { self != .idle }
 }
 
-struct Thermostat: Identifiable, Equatable {
+struct Thermostat: Identifiable, Equatable, Sendable {
     var id: Int
     var name: String
     var temperature: Double?
@@ -127,7 +127,7 @@ struct Thermostat: Identifiable, Equatable {
     }
 }
 
-struct Sensor: Identifiable, Equatable {
+struct Sensor: Identifiable, Equatable, Sendable {
     var id: Int
     var thermostatId: Int
     var name: String
@@ -143,7 +143,7 @@ struct Sensor: Identifiable, Equatable {
 // MARK: - History
 
 /// One 5-minute interval from runtime_thermostat. Runtimes are seconds (0–300).
-struct RuntimeSample: Identifiable, Equatable {
+struct RuntimeSample: Identifiable, Equatable, Sendable {
     var id: Date { date }
     var date: Date
     var compressor1: Int
@@ -187,7 +187,7 @@ struct RuntimeSample: Identifiable, Equatable {
     }
 }
 
-struct SensorSample: Identifiable, Equatable {
+struct SensorSample: Identifiable, Equatable, Sendable {
     var id: Date { date }
     var date: Date
     var temperature: Double?
@@ -195,7 +195,7 @@ struct SensorSample: Identifiable, Equatable {
 }
 
 /// One day from runtime_thermostat_summary. Runtimes are seconds.
-struct DaySummary: Identifiable, Equatable {
+struct DaySummary: Identifiable, Equatable, Sendable {
     var id: String { dateString }
     var dateString: String
     var date: Date
@@ -236,44 +236,61 @@ enum Fmt {
 
     /// Zero-allocation "YYYY-MM-DD" parsing into start-of-day in a given calendar.
     static func ymdDate(_ s: String, calendar: Calendar) -> Date? {
-        let bytes = Array(s.utf8)
-        guard bytes.count >= 10, bytes[4] == 45, bytes[7] == 45,
-              let y = parseInt(bytes, 0, 4),
-              let m = parseInt(bytes, 5, 2),
-              let d = parseInt(bytes, 8, 2) else { return nil }
+        var copy = s
+        let parts: (Int, Int, Int)? = copy.withUTF8 { b in
+            guard b.count >= 10, b[4] == 45, b[7] == 45,
+                  let y = parseInt(b, 0, 4),
+                  let m = parseInt(b, 5, 2), (1...12).contains(m),
+                  let d = parseInt(b, 8, 2), (1...31).contains(d)
+            else { return nil }
+            return (y, m, d)
+        }
+        guard let (y, m, d) = parts else { return nil }
         return calendar.date(from: DateComponents(year: y, month: m, day: d))
     }
 
     /// Fast zero-allocation parser for MySQL UTC ("YYYY-MM-DD HH:MM:SS") and
-    /// ISO-8601 ("YYYY-MM-DDTHH:MM:SSZ" / "+HH:MM") timestamps.
+    /// ISO-8601 ("YYYY-MM-DDTHH:MM:SS[.sss][Z|±HH:MM|±HHMM]") timestamps.
     static func date(_ s: String?) -> Date? {
-        guard let s else { return nil }
-        let b = Array(s.utf8)
-        guard b.count >= 19,
-              b[4] == 45, b[7] == 45,
-              (b[10] == 32 || b[10] == 84), // ' ' or 'T'
-              b[13] == 58, b[16] == 58,
-              let y = parseInt(b, 0, 4),
-              let m = parseInt(b, 5, 2),
-              let d = parseInt(b, 8, 2),
-              let hh = parseInt(b, 11, 2),
-              let mm = parseInt(b, 14, 2),
-              let ss = parseInt(b, 17, 2)
-        else { return nil }
+        guard var copy = s else { return nil }
+        return copy.withUTF8 { b -> Date? in
+            guard b.count >= 19,
+                  b[4] == 45, b[7] == 45,
+                  (b[10] == 32 || b[10] == 84), // ' ' or 'T'
+                  b[13] == 58, b[16] == 58,
+                  let y = parseInt(b, 0, 4),
+                  let m = parseInt(b, 5, 2), (1...12).contains(m),
+                  let d = parseInt(b, 8, 2), (1...31).contains(d),
+                  let hh = parseInt(b, 11, 2), (0...23).contains(hh),
+                  let mm = parseInt(b, 14, 2), (0...59).contains(mm),
+                  let ss = parseInt(b, 17, 2), (0...60).contains(ss)
+            else { return nil }
 
-        var tzOffset = 0
-        if b.count >= 25, (b[19] == 43 || b[19] == 45), b[22] == 58,
-           let oh = parseInt(b, 20, 2), let om = parseInt(b, 23, 2) {
-            let sign = b[19] == 43 ? 1 : -1
-            tzOffset = sign * (oh * 3600 + om * 60)
+            var idx = 19
+            if idx < b.count && b[idx] == 46 { // '.' fractional seconds
+                idx += 1
+                while idx < b.count && b[idx] >= 48 && b[idx] <= 57 { idx += 1 }
+            }
+
+            var tzOffset = 0
+            if idx < b.count && (b[idx] == 43 || b[idx] == 45) { // '+' or '-'
+                let sign = b[idx] == 43 ? 1 : -1
+                if idx + 6 <= b.count, b[idx + 3] == 58,
+                   let oh = parseInt(b, idx + 1, 2), let om = parseInt(b, idx + 4, 2) {
+                    tzOffset = sign * (oh * 3600 + om * 60)
+                } else if idx + 5 <= b.count,
+                          let oh = parseInt(b, idx + 1, 2), let om = parseInt(b, idx + 3, 2) {
+                    tzOffset = sign * (oh * 3600 + om * 60)
+                }
+            }
+            let days = daysFromCivil(y: y, m: m, d: d)
+            let epoch = days * 86_400 + hh * 3600 + mm * 60 + ss - tzOffset
+            return Date(timeIntervalSince1970: TimeInterval(epoch))
         }
-        let days = daysFromCivil(y: y, m: m, d: d)
-        let epoch = days * 86_400 + hh * 3600 + mm * 60 + ss - tzOffset
-        return Date(timeIntervalSince1970: TimeInterval(epoch))
     }
 
     @inline(__always)
-    private static func parseInt(_ b: [UInt8], _ start: Int, _ len: Int) -> Int? {
+    private static func parseInt(_ b: UnsafeBufferPointer<UInt8>, _ start: Int, _ len: Int) -> Int? {
         var v = 0
         for i in start..<(start + len) {
             let c = b[i]

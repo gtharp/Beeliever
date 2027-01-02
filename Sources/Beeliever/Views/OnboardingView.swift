@@ -63,12 +63,6 @@ struct OnboardingView: View {
                         .keyboardShortcut(.defaultAction)
                         .disabled(key.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
-
-                    if let error = store.lastError, prefs.hasKey {
-                        Text("[ERR] \(error.uppercased())")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(Theme.Matrix.amberHi)
-                    }
                 }
             }
 
@@ -123,9 +117,6 @@ struct OnboardingView: View {
                         Button("Connect", action: connect)
                             .keyboardShortcut(.defaultAction)
                             .disabled(key.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                    if let error = store.lastError, prefs.hasKey {
-                        Text(error).font(.system(size: 11)).foregroundStyle(Theme.aux)
                     }
                 }
             }

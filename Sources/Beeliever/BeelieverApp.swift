@@ -9,21 +9,24 @@ struct BeelieverApp: App {
     @State private var updates: UpdateChecker
 
     init() {
-        let prefs = Preferences()
+        let args = CommandLine.arguments
+        let isSnapshot = args.contains("--snapshot") || args.contains("--settings-snapshot")
+        let isDemo = args.contains("--demo")
+        let prefs = Preferences(persistent: !(isSnapshot && isDemo))
         let store = Store(prefs: prefs)
-        let updates = UpdateChecker()
+        let updates = UpdateChecker(persistent: !isSnapshot)
         _prefs = State(initialValue: prefs)
         _store = State(initialValue: store)
         _updates = State(initialValue: updates)
 
-        if let i = CommandLine.arguments.firstIndex(of: "--settings-snapshot"), i + 1 < CommandLine.arguments.count {
-            let path = CommandLine.arguments[i + 1]
-            DispatchQueue.main.async { Snapshotter.writeSettings(store: store, prefs: prefs, updates: updates, to: path) }
-        } else if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count {
-            let path = CommandLine.arguments[i + 1]
-            DispatchQueue.main.async { Snapshotter.write(store: store, prefs: prefs, updates: updates, to: path) }
+        if let i = args.firstIndex(of: "--settings-snapshot"), i + 1 < args.count {
+            let path = args[i + 1]
+            appDelegate.onLaunch = { Snapshotter.writeSettings(store: store, prefs: prefs, updates: updates, to: path) }
+        } else if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
+            let path = args[i + 1]
+            appDelegate.onLaunch = { Snapshotter.write(store: store, prefs: prefs, updates: updates, to: path) }
         } else {
-            DispatchQueue.main.async { store.start(); updates.start() }
+            appDelegate.onLaunch = { store.start(); updates.start() }
         }
     }
 
@@ -48,10 +51,15 @@ struct BeelieverApp: App {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    var onLaunch: (@MainActor () -> Void)?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // No Dock icon, even when run outside the .app bundle.
         NSApp.setActivationPolicy(.accessory)
+        onLaunch?()
+        onLaunch = nil
     }
 }
 
@@ -114,23 +122,14 @@ enum Snapshotter {
                 .environment(updates)
                 .background(scheme == .dark ? Color(white: 0.13) : Color(white: 0.95))
                 .environment(\.colorScheme, scheme)
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 2
             let out = scheme == .dark ? path : path.replacingOccurrences(of: ".png", with: "-light.png")
-            if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
-               let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) {
-                try? png.write(to: URL(fileURLWithPath: out))
-                print("wrote \(out)")
-            }
+            writePNG(view, scale: 2, to: out)
         }
-        let label = ImageRenderer(content: MenuBarLabel(store: store, prefs: prefs).padding(4).background(Color(white: 0.85)))
-        label.scale = 3
-        if let image = label.nsImage, let tiff = image.tiffRepresentation,
-           let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) {
-            let out = path.replacingOccurrences(of: ".png", with: "-menubar.png")
-            try? png.write(to: URL(fileURLWithPath: out))
-            print("wrote \(out)")
-        }
+        writePNG(
+            MenuBarLabel(store: store, prefs: prefs).padding(4).background(Color(white: 0.85)),
+            scale: 3,
+            to: path.replacingOccurrences(of: ".png", with: "-menubar.png")
+        )
 
         prefs.theme = .matrix
         let matrixView = DashboardView(scrollable: false)
@@ -138,21 +137,24 @@ enum Snapshotter {
             .environment(prefs)
             .environment(updates)
             .environment(\.colorScheme, .dark)
-        let matrixRenderer = ImageRenderer(content: matrixView)
-        matrixRenderer.scale = 2
-        if let image = matrixRenderer.nsImage, let tiff = image.tiffRepresentation,
-           let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) {
-            let out = path.replacingOccurrences(of: ".png", with: "-matrix.png")
-            try? png.write(to: URL(fileURLWithPath: out))
-            print("wrote \(out)")
-        }
-        let matrixLabel = ImageRenderer(content: MenuBarLabel(store: store, prefs: prefs).padding(4).background(Color(white: 0.12)))
-        matrixLabel.scale = 3
-        if let image = matrixLabel.nsImage, let tiff = image.tiffRepresentation,
-           let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) {
-            let out = path.replacingOccurrences(of: ".png", with: "-matrix-menubar.png")
-            try? png.write(to: URL(fileURLWithPath: out))
-            print("wrote \(out)")
-        }
+        writePNG(matrixView, scale: 2, to: path.replacingOccurrences(of: ".png", with: "-matrix.png"))
+        writePNG(
+            MenuBarLabel(store: store, prefs: prefs)
+                .padding(4)
+                .background(Color(white: 0.12))
+                .environment(\.colorScheme, .dark),
+            scale: 3,
+            to: path.replacingOccurrences(of: ".png", with: "-matrix-menubar.png")
+        )
+    }
+
+    private static func writePNG<V: View>(_ view: V, scale: CGFloat, to path: String) {
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = scale
+        guard let cg = renderer.cgImage else { return }
+        let rep = NSBitmapImageRep(cgImage: cg)
+        guard let png = rep.representation(using: .png, properties: [:]) else { return }
+        try? png.write(to: URL(fileURLWithPath: path))
+        print("wrote \(path)")
     }
 }

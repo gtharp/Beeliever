@@ -20,28 +20,27 @@ struct HistoryCard: View {
 
     var body: some View {
         if theme.isMatrix {
-            Card(
-                matrixTitle: "HISTORY",
-                trailing: AnyView(
-                    HStack(spacing: 8) {
-                        ForEach(HistoryRange.allCases) { item in
-                            let active = range == item
-                            Button {
-                                range = item
-                            } label: {
-                                Text(item.shortLabel)
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                    .tracking(0.6)
-                                    .foregroundStyle(active ? Color.black : Theme.Matrix.greenDim)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 2)
-                                    .background(active ? Theme.Matrix.greenHi : Color.clear)
-                            }
-                            .buttonStyle(.plain)
+            Card(matrixTitle: "HISTORY") {
+                HStack(spacing: 8) {
+                    ForEach(HistoryRange.allCases) { item in
+                        let active = range == item
+                        Button {
+                            range = item
+                        } label: {
+                            Text(item.shortLabel)
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .tracking(0.6)
+                                .foregroundStyle(active ? Color.black : Theme.Matrix.greenDim)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(active ? Theme.Matrix.greenHi : Color.clear)
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(item.rawValue)
+                        .accessibilityAddTraits(active ? .isSelected : [])
                     }
-                )
-            ) {
+                }
+            } content: {
                 switch range {
                 case .day: DayChart()
                 case .week: WeekChart()
@@ -154,9 +153,7 @@ private struct DayChart: View {
             .chartYScale(domain: lo...hi)
             .chartXSelection(value: $hover)
             .onChange(of: hover) { _, d in
-                let nearest = d.flatMap { d in
-                    samples.min { abs($0.date.timeIntervalSince(d)) < abs($1.date.timeIntervalSince(d)) }?.date
-                }
+                let nearest = d.flatMap { Self.nearestSampleDate(to: $0, in: samples) }
                 if nearest != pickedDate { pickedDate = nearest }
             }
             .chartXAxis {
@@ -191,6 +188,20 @@ private struct DayChart: View {
                 .frame(height: 10)
                 .padding(.trailing, 26)
         }
+    }
+
+    /// O(log n) lookup in time-sorted samples to avoid linear scans on every hover pixel.
+    private static func nearestSampleDate(to target: Date, in samples: [RuntimeSample]) -> Date? {
+        guard !samples.isEmpty else { return nil }
+        var lo = 0, hi = samples.count - 1
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if samples[mid].date < target { lo = mid + 1 } else { hi = mid }
+        }
+        if lo == 0 { return samples[0].date }
+        let before = samples[lo - 1].date
+        let after = samples[lo].date
+        return abs(before.timeIntervalSince(target)) <= abs(after.timeIntervalSince(target)) ? before : after
     }
 
     /// Which setpoints matter depends on the mode the thermostat was in.
@@ -259,8 +270,8 @@ private struct ActivityStrip: View {
     var body: some View {
         let isMatrix = theme.isMatrix
         Canvas { ctx, size in
-            guard let first = samples.first?.date else { return }
-            let span = max(1, Date().timeIntervalSince(first))
+            guard let first = samples.first?.date, let last = samples.last?.date else { return }
+            let span = max(300, last.addingTimeInterval(300).timeIntervalSince(first))
             for s in samples where s.dominantActivity != .idle {
                 let x = s.date.timeIntervalSince(first) / span * size.width
                 let w = max(1, 300 / span * size.width)
@@ -276,6 +287,7 @@ private struct ActivityStrip: View {
                 .fill(isMatrix ? Theme.Matrix.greenTrack : Color.primary.opacity(0.06))
         )
         .clipShape(RoundedRectangle(cornerRadius: isMatrix ? 0 : 3))
+        .accessibilityLabel("24-hour HVAC activity timeline")
     }
 }
 
@@ -335,12 +347,16 @@ private struct WeekChart: View {
                     .foregroundStyle(isMatrix ? Theme.Matrix.amberHi : .secondary)
             }
 
-            Chart(bars(week)) { b in
+            let weekBars = bars(week)
+            let xStart = week.first?.date ?? s.startOfToday
+            let xEnd = (week.last?.date ?? s.startOfToday).addingTimeInterval(86_400)
+            Chart(weekBars) { b in
                 BarMark(x: .value("Day", b.day.date, unit: .day), y: .value("Hours", b.hours))
                     .foregroundStyle(by: .value("Kind", b.kind))
                     .cornerRadius(isMatrix ? 0 : 4)
                     .opacity(pickDay == nil || pickDay?.dateString == b.day.dateString ? 1 : 0.4)
             }
+            .chartXScale(domain: xStart...xEnd)
             .chartForegroundStyleScale(isMatrix ? matrixKindColors : ecobeeKindColors)
             .chartLegend(.hidden)
             .chartXSelection(value: $hover)
@@ -483,12 +499,16 @@ private struct MonthChart: View {
                     .foregroundStyle(isMatrix ? Theme.Matrix.amberHi : .secondary)
             }
 
-            Chart(bars(month)) { b in
+            let monthBars = bars(month)
+            let xStart = month.first?.date ?? s.startOfToday
+            let xEnd = (month.last?.date ?? s.startOfToday).addingTimeInterval(86_400)
+            Chart(monthBars) { b in
                 BarMark(x: .value("Day", b.day.date, unit: .day), y: .value("Hours", b.hours))
                     .foregroundStyle(by: .value("Kind", b.kind))
                     .cornerRadius(isMatrix ? 0 : 2)
                     .opacity(pickDay == nil || pickDay?.dateString == b.day.dateString ? 1 : 0.4)
             }
+            .chartXScale(domain: xStart...xEnd)
             .chartForegroundStyleScale(isMatrix ? matrixKindColors : ecobeeKindColors)
             .chartLegend(.hidden)
             .chartXSelection(value: $hover)
@@ -599,6 +619,8 @@ private struct WeatherScatter: View {
                                             .background(active ? (m == .cooling ? Theme.Matrix.greenHi : Theme.Matrix.amberHi) : Color.clear)
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityLabel(m.rawValue)
+                                    .accessibilityAddTraits(active ? .isSelected : [])
                                 }
                             }
                         } else {

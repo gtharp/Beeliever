@@ -113,4 +113,78 @@ final class StoreRefreshTests: XCTestCase {
         let calls = await server.calls
         XCTAssertEqual(calls.filter { $0 == "keyA:thermostat.read_id" }.count, 1)
     }
+
+    func testForceSummaryReplacesInFlightNormalRefresh() async throws {
+        await store.refresh()
+        await server.clearCalls()
+        await server.hold()
+        let first = Task { await store.refresh() }
+        try await server.waitForRequest()
+        let manual = Task { await store.refresh(forceSummary: true) }
+        await Task.yield()
+        await server.release()
+        await manual.value
+        await first.value
+
+        assertLoaded(501)
+        let calls = await server.calls
+        XCTAssertTrue(calls.contains("keyA:runtime_thermostat_summary.read_id"))
+    }
+
+    // MARK: Light (Eco) mode
+
+    func testEcoMinimalRefreshSkipsSensorsAndSummaries() async {
+        prefs.efficiencyMode = .eco
+        prefs.showRuntimeInMenuBar = false
+        await store.refresh(minimal: true)
+
+        assertLoaded(501)
+        let calls = await server.calls
+        XCTAssertTrue(calls.contains("keyA:thermostat.read_id"))
+        XCTAssertFalse(calls.contains("keyA:sensor.read_id"))
+        XCTAssertFalse(calls.contains("keyA:runtime_sensor.read"))
+        XCTAssertFalse(calls.contains("keyA:runtime_thermostat.read"))
+        XCTAssertFalse(calls.contains("keyA:runtime_thermostat_summary.read_id"))
+    }
+
+    func testEcoMinimalRefreshIncludesRuntimeWhenShownInMenuBar() async {
+        prefs.efficiencyMode = .eco
+        prefs.showRuntimeInMenuBar = true
+        await store.refresh(minimal: true)
+
+        assertLoaded(501)
+        let calls = await server.calls
+        XCTAssertTrue(calls.contains("keyA:thermostat.read_id"))
+        XCTAssertTrue(calls.contains("keyA:runtime_thermostat.read"))
+        XCTAssertFalse(calls.contains("keyA:sensor.read_id"))
+        XCTAssertFalse(calls.contains("keyA:runtime_sensor.read"))
+        XCTAssertFalse(calls.contains("keyA:runtime_thermostat_summary.read_id"))
+    }
+
+    func testFullRefreshUpgradesInFlightMinimalRefresh() async throws {
+        prefs.efficiencyMode = .eco
+        await server.hold()
+        let minimal = Task { await store.refresh(minimal: true) }
+        try await server.waitForRequest()
+        let full = Task { await store.refresh(minimal: false) }
+        await Task.yield()
+        await server.release()
+        await full.value
+        await minimal.value
+
+        assertLoaded(501)
+        let calls = await server.calls
+        XCTAssertTrue(calls.contains("keyA:sensor.read_id"))
+        XCTAssertTrue(calls.contains("keyA:runtime_thermostat_summary.read_id"))
+    }
+
+    func testDashboardClosedInEcoModeTrimsSensorHistory() async {
+        prefs.efficiencyMode = .eco
+        await store.refresh(minimal: false)
+        XCTAssertFalse(store.snapshot.sensorHistory.isEmpty)
+
+        store.dashboardClosed()
+        XCTAssertTrue(store.snapshot.sensorHistory.isEmpty)
+        XCTAssertEqual(store.snapshot.thermostat?.id, 501)
+    }
 }

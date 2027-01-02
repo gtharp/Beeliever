@@ -32,6 +32,7 @@ A native macOS menu bar app for your ecobee thermostat, powered by [beestat](htt
   - Room sensor tiles with 24-hour sparklines, occupancy, and warmest/coolest room
   - Insights: cycle count, longest cycle, estimated energy cost, weather sensitivity, filter life
   - **Themes:** switch between the default Ecobee look and **Matrix // Raw** (borderless jet-black terminal UI in phosphor green & CRT amber) right from the header or Settings
+  - **Light (Eco) mode:** runs in **Full** mode by default, with an optional **Light (Eco)** mode in Settings for minimal 24/7 resource use (pauses animations, slows background polling to at least 10 minutes, and loads charts & room histories only when you open the menu bar panel). Polling also pauses automatically while your display is asleep.
   - **Resizable:** drag the right edge, bottom edge or bottom-right corner. Room tiles reflow as it widens, and the size is remembered. Double-click the corner to reset it.
 
 Beeliever only displays information. It can't change your thermostat's settings.
@@ -70,7 +71,7 @@ Versions before 1.4 can't update themselves. Download the new zip once, quit Bee
 
 ## Settings (gear icon)
 
-- **Connection:** API key (stored in your keychain), server URL, refresh interval, demo mode, open at login
+- **Connection:** API key (stored in your keychain), server URL, resource mode (**Full** default or **Light (Eco)**), refresh interval, demo mode, open at login
 - **Display:** theme (Ecobee or Matrix // Raw), °F or °C, pill or monochrome menu bar, optional runtime and outdoor temperature in the menu bar
 - **Energy cost:** electricity $/kWh and AC kW draw; heat source (detected from the thermostat, or set by hand). A gas furnace is priced from its BTU input, $/ccf and blower kW; electric heat from its kW draw.
 - **Updates:** installed version, check for updates, weekly check on or off
@@ -91,7 +92,7 @@ The app speaks the same API either way.
 
 ## Development notes
 
-- Swift Package, macOS 14+. No Xcode project is needed: `swift build`, or open `Package.swift` in Xcode.
+- Pure Swift 6 Package, zero third-party dependencies, macOS 14+. No Xcode project is needed: `swift build`, or open `Package.swift` in Xcode.
 - With only the Command Line Tools installed, build against the macOS 26 SDK
   (`build_app.sh` handles this). The macOS 27 SDK's SwiftUI `@State` macro needs a plugin that ships with Xcode.
 - `swift test` runs the tests (needs Xcode). They use a fake beestat server and in-memory settings, so they

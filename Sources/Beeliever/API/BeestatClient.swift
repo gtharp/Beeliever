@@ -1,9 +1,9 @@
 import Foundation
 
-struct APICall: @unchecked Sendable {
+struct APICall: Sendable {
     let resource: String
     let method: String
-    var arguments: [String: Any] = [:]
+    var arguments: [String: JSON] = [:]
     let alias: String
 }
 
@@ -42,6 +42,7 @@ struct BeestatClient: Sendable {
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 60
         config.httpMaximumConnectionsPerHost = 6
         config.urlCache = nil
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
@@ -54,7 +55,7 @@ struct BeestatClient: Sendable {
             "api_key": apiKey,
             "resource": call.resource,
             "method": call.method,
-            "arguments": try Self.jsonString(call.arguments)
+            "arguments": try Self.jsonString(JSON.object(call.arguments).foundationObject)
         ]
         return try await send(body)
     }
@@ -91,7 +92,7 @@ struct BeestatClient: Sendable {
             [
                 "resource": $0.resource,
                 "method": $0.method,
-                "arguments": try Self.jsonString($0.arguments),
+                "arguments": try Self.jsonString(JSON.object($0.arguments).foundationObject),
                 "alias": $0.alias
             ]
         }

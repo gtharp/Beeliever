@@ -14,10 +14,11 @@ struct DashboardView: View {
     @State private var edgeDragStartHeight: Double?
 
     private var isMatrix: Bool { prefs.theme.isMatrix }
+    private var shouldAnimate: Bool { scrollable && store.isDashboardOpen && !prefs.efficiencyMode.isEco }
 
     var body: some View {
         VStack(spacing: 0) {
-            HeaderBar(animateCursor: scrollable)
+            HeaderBar(animateCursor: shouldAnimate)
                 .padding(.horizontal, 14)
                 .padding(.top, isMatrix ? 14 : 12)
                 .padding(.bottom, isMatrix ? 10 : 8)
@@ -37,7 +38,7 @@ struct DashboardView: View {
                 content
             }
 
-            FooterBar()
+            FooterBar(liveTick: scrollable && store.isDashboardOpen)
                 .padding(.horizontal, 14)
                 .padding(.vertical, isMatrix ? 11 : 9)
                 .padding(.trailing, scrollable ? 12 : 0)
@@ -51,7 +52,7 @@ struct DashboardView: View {
             }
         }
         .overlay {
-            if isMatrix { ScanlineOverlay().ignoresSafeArea() }
+            if isMatrix && !prefs.efficiencyMode.isEco { ScanlineOverlay().ignoresSafeArea() }
         }
         .overlay(alignment: .trailing) {
             if scrollable {
@@ -63,7 +64,7 @@ struct DashboardView: View {
                             .onChanged { value in
                                 if edgeDragStartWidth == nil { edgeDragStartWidth = liveWidth }
                                 guard let base = edgeDragStartWidth else { return }
-                                liveWidth = min(max(base + value.translation.width, Preferences.minPopoverWidth), Preferences.maxPopoverWidth)
+                                liveWidth = PopoverBounds.clampedWidth(base + value.translation.width)
                             }
                             .onEnded { _ in
                                 edgeDragStartWidth = nil
@@ -82,8 +83,7 @@ struct DashboardView: View {
                             .onChanged { value in
                                 if edgeDragStartHeight == nil { edgeDragStartHeight = liveHeight }
                                 guard let base = edgeDragStartHeight else { return }
-                                let maxH = min(Preferences.maxPopoverHeight, Double((NSScreen.main?.visibleFrame.height ?? 900) - 48))
-                                liveHeight = min(max(base + value.translation.height, Preferences.minPopoverHeight), max(Preferences.minPopoverHeight, maxH))
+                                liveHeight = PopoverBounds.clampedHeight(base + value.translation.height)
                             }
                             .onEnded { _ in
                                 edgeDragStartHeight = nil
@@ -101,11 +101,15 @@ struct DashboardView: View {
             }
         }
         .environment(\.appTheme, prefs.theme)
+        .environment(\.efficiencyMode, prefs.efficiencyMode)
         .preferredColorScheme(isMatrix ? .dark : nil)
         .onAppear {
             liveWidth = prefs.popoverWidth
             liveHeight = prefs.popoverHeight
-            store.refreshIfStale()
+            if scrollable { store.dashboardOpened() }
+        }
+        .onDisappear {
+            if scrollable { store.dashboardClosed() }
         }
     }
 
@@ -117,7 +121,7 @@ struct DashboardView: View {
             if store.snapshot.thermostat == nil {
                 LoadingOrError()
             } else {
-                HeroCard(animate: scrollable)
+                HeroCard(animate: shouldAnimate)
                 RingsCard()
                 HistoryCard()
                 SensorsCard()
@@ -190,6 +194,7 @@ private struct HeaderBar: View {
                 }
                 .buttonStyle(.plain)
                 .help("Switch to Ecobee theme")
+                .accessibilityLabel("Switch to Ecobee theme")
 
                 Button {
                     Task { await store.refresh(forceSummary: true) }
@@ -200,7 +205,9 @@ private struct HeaderBar: View {
                         .foregroundStyle(Theme.Matrix.greenMid)
                 }
                 .buttonStyle(.plain)
-                .help("Refresh now")
+                .help("Refresh now (⌘R)")
+                .accessibilityLabel("Refresh now")
+                .keyboardShortcut("r", modifiers: .command)
             }
         }
     }
@@ -250,6 +257,7 @@ private struct HeaderBar: View {
             }
             .buttonStyle(.plain)
             .help("Switch to Matrix // Raw theme")
+            .accessibilityLabel("Switch to Matrix Raw theme")
             RefreshButton()
         }
     }
@@ -257,7 +265,11 @@ private struct HeaderBar: View {
 
 private struct RefreshButton: View {
     @Environment(Store.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.efficiencyMode) private var efficiencyMode
     @State private var spin = 0.0
+
+    private var allowSpin: Bool { !reduceMotion && !efficiencyMode.isEco }
 
     var body: some View {
         Button {
@@ -265,19 +277,37 @@ private struct RefreshButton: View {
         } label: {
             Image(systemName: "arrow.clockwise")
                 .font(.system(size: 12, weight: .semibold))
-                .rotationEffect(.degrees(spin))
+                .rotationEffect(.degrees(allowSpin ? spin : 0))
+                .opacity((store.isLoading && !allowSpin) ? 0.5 : 1)
                 .frame(width: 26, height: 26)
                 .background(Circle().fill(Color.primary.opacity(0.06)))
         }
         .buttonStyle(.plain)
-        .help("Refresh now")
-        .onChange(of: store.isLoading) { _, loading in
-            if loading {
-                withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { spin = 360 }
-            } else {
-                withAnimation(.default) { spin = 0 }
-            }
+        .help("Refresh now (⌘R)")
+        .accessibilityLabel(store.isLoading ? "Refreshing" : "Refresh now")
+        .keyboardShortcut("r", modifiers: .command)
+        .onChange(of: store.isLoading, initial: true) { _, loading in
+            updateSpin(loading: loading)
         }
+        .onChange(of: allowSpin) { _, _ in
+            updateSpin(loading: store.isLoading)
+        }
+        .onDisappear { resetSpin() }
+    }
+
+    private func updateSpin(loading: Bool) {
+        if loading && allowSpin {
+            resetSpin()
+            withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { spin = 360 }
+        } else {
+            resetSpin()
+        }
+    }
+
+    private func resetSpin() {
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) { spin = 0 }
     }
 }
 
@@ -285,21 +315,18 @@ private struct FooterBar: View {
     @Environment(Store.self) private var store
     @Environment(\.appTheme) private var theme
     @Environment(\.openSettings) private var openSettings
+    var liveTick = true
 
     var body: some View {
         if theme.isMatrix {
             HStack(spacing: 10) {
-                TimelineView(.periodic(from: .now, by: 30)) { _ in
-                    Text(matrixUpdatedText)
-                        .font(.system(size: 10, design: .monospaced).monospacedDigit())
-                        .foregroundStyle(Theme.Matrix.greenDim)
-                }
+                statusLabel(matrix: true)
                 Spacer()
                 matrixFooterButton("[WEB]", color: Theme.Matrix.greenMid, help: "Open beestat") {
                     NSWorkspace.shared.open(URL(string: "https://app.beestat.io/")!)
                 }
                 matrixFooterButton("[CFG]", color: Theme.Matrix.greenMid, help: "Settings") {
-                    NSApp.activate(ignoringOtherApps: true)
+                    NSApp.activate()
                     openSettings()
                 }
                 matrixFooterButton("[EXIT]", color: Theme.Matrix.amberHi, help: "Quit Beeliever") {
@@ -308,17 +335,13 @@ private struct FooterBar: View {
             }
         } else {
             HStack(spacing: 10) {
-                TimelineView(.periodic(from: .now, by: 30)) { _ in
-                    Text(updatedText)
-                        .font(.system(size: 10.5).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
+                statusLabel(matrix: false)
                 Spacer()
                 footerButton("safari", "Open beestat") {
                     NSWorkspace.shared.open(URL(string: "https://app.beestat.io/")!)
                 }
                 footerButton("gearshape", "Settings") {
-                    NSApp.activate(ignoringOtherApps: true)
+                    NSApp.activate()
                     openSettings()
                 }
                 footerButton("power", "Quit Beeliever") { NSApp.terminate(nil) }
@@ -326,17 +349,40 @@ private struct FooterBar: View {
         }
     }
 
-    private var updatedText: String {
+    @ViewBuilder
+    private func statusLabel(matrix: Bool) -> some View {
+        if liveTick {
+            TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                statusText(now: ctx.date, matrix: matrix)
+            }
+        } else {
+            statusText(now: Date(), matrix: matrix)
+        }
+    }
+
+    private func statusText(now: Date, matrix: Bool) -> some View {
+        if matrix {
+            Text(matrixUpdatedText(now: now))
+                .font(.system(size: 10, design: .monospaced).monospacedDigit())
+                .foregroundStyle(Theme.Matrix.greenDim)
+        } else {
+            Text(updatedText(now: now))
+                .font(.system(size: 10.5).monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func updatedText(now: Date) -> String {
         if store.isLoading { return "Updating…" }
         guard let d = store.lastUpdated else { return "Not updated yet" }
-        let secs = Date().timeIntervalSince(d)
+        let secs = max(0, now.timeIntervalSince(d))
         return secs < 60 ? "Updated just now" : "Updated \(Int(secs / 60))m ago"
     }
 
-    private var matrixUpdatedText: String {
+    private func matrixUpdatedText(now: Date) -> String {
         if store.isLoading { return "SYNCING..." }
         guard let d = store.lastUpdated else { return "SYNC PENDING" }
-        let secs = Int(max(0, Date().timeIntervalSince(d)))
+        let secs = Int(max(0, now.timeIntervalSince(d)))
         return secs < 60 ? "SYNC OK · 0m AGO" : "SYNC OK · \(secs / 60)m AGO"
     }
 
@@ -350,6 +396,7 @@ private struct FooterBar: View {
         .buttonStyle(.plain)
         .foregroundStyle(.secondary)
         .help(help)
+        .accessibilityLabel(help)
     }
 
     private func matrixFooterButton(_ label: String, color: Color, help: String, action: @escaping () -> Void) -> some View {
@@ -361,6 +408,7 @@ private struct FooterBar: View {
         }
         .buttonStyle(.plain)
         .help(help)
+        .accessibilityLabel(help)
     }
 }
 
@@ -392,6 +440,7 @@ private struct UpdateBanner: View {
                 .buttonStyle(.plain)
                 .disabled(updates.isBusy)
                 .help(help)
+                .accessibilityLabel(updates.canInstall ? "Update to version \(version)" : "Download version \(version)")
                 Button { updates.dismissBanner() } label: {
                     Text("[X]")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
@@ -482,10 +531,11 @@ private struct LoadingOrError: View {
                                 .buttonStyle(.plain)
                                 .font(.system(size: 11, weight: .bold, design: .monospaced))
                                 .foregroundStyle(Theme.Matrix.greenHi)
-                            Button("[CFG]") { NSApp.activate(ignoringOtherApps: true); openSettings() }
+                            Button("[CFG]") { NSApp.activate(); openSettings() }
                                 .buttonStyle(.plain)
                                 .font(.system(size: 11, weight: .bold, design: .monospaced))
                                 .foregroundStyle(Theme.Matrix.amberHi)
+                                .accessibilityLabel("Settings")
                         }
                     } else {
                         Text("CONNECTING TO BEESTAT...")
@@ -505,7 +555,7 @@ private struct LoadingOrError: View {
                         Text(error).font(.system(size: 12)).multilineTextAlignment(.center)
                         HStack {
                             Button("Try again") { Task { await store.refresh() } }
-                            Button("Settings…") { NSApp.activate(ignoringOtherApps: true); openSettings() }
+                            Button("Settings…") { NSApp.activate(); openSettings() }
                         }
                     } else {
                         ProgressView().controlSize(.small)

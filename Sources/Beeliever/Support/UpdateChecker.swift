@@ -10,31 +10,50 @@ final class UpdateChecker {
     private static let latestAPI = URL(string: "https://api.github.com/repos/gtharp/Beeliever/releases/latest")!
     private static let interval: TimeInterval = 7 * 86400
 
-    enum Status: Equatable { case idle, checking, upToDate, failed, installing, notInstalled(String) }
+    enum Status: Equatable, Sendable { case idle, checking, upToDate, failed, installing, notInstalled(String) }
 
     /// nil when run outside the .app bundle (`swift run`).
-    let currentVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+    let currentVersion: String?
 
     private(set) var status = Status.idle
-    private(set) var latestVersion: String? { didSet { d.set(latestVersion, forKey: "updateLatestVersion") } }
-    private(set) var lastCheck: Date? { didSet { d.set(lastCheck, forKey: "updateLastCheck") } }
-    private var dismissedVersion: String? { didSet { d.set(dismissedVersion, forKey: "updateDismissedVersion") } }
+    private(set) var latestVersion: String? { didSet { d?.set(latestVersion, forKey: "updateLatestVersion") } }
+    private(set) var lastCheck: Date? { didSet { d?.set(lastCheck, forKey: "updateLastCheck") } }
+    private var dismissedVersion: String? { didSet { d?.set(dismissedVersion, forKey: "updateDismissedVersion") } }
     var automatic: Bool {
         didSet {
-            d.set(automatic, forKey: "updateAutomatic")
+            d?.set(automatic, forKey: "updateAutomatic")
             if automatic { Task { await checkIfDue() } }
         }
     }
 
-    @ObservationIgnored private let d = UserDefaults.standard
-    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private let d: UserDefaults?
+    @ObservationIgnored private nonisolated(unsafe) var pollTask: Task<Void, Never>?
 
-    init() {
-        let d = UserDefaults.standard
-        latestVersion = d.string(forKey: "updateLatestVersion")
-        lastCheck = d.object(forKey: "updateLastCheck") as? Date
-        dismissedVersion = d.string(forKey: "updateDismissedVersion")
-        automatic = d.object(forKey: "updateAutomatic") as? Bool ?? true
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 30
+        config.urlCache = nil
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+        config.httpAdditionalHeaders = [
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "Beeliever-macOS/\(version)"
+        ]
+        return URLSession(configuration: config)
+    }()
+
+    init(persistent: Bool = true, currentVersion: String? = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) {
+        let d: UserDefaults? = persistent ? .standard : nil
+        self.d = d
+        self.currentVersion = currentVersion
+        latestVersion = d?.string(forKey: "updateLatestVersion")
+        lastCheck = d?.object(forKey: "updateLastCheck") as? Date
+        dismissedVersion = d?.string(forKey: "updateDismissedVersion")
+        automatic = d?.object(forKey: "updateAutomatic") as? Bool ?? true
+    }
+
+    deinit {
+        pollTask?.cancel()
     }
 
     /// The newer version, if there is one.
@@ -75,14 +94,17 @@ final class UpdateChecker {
     func dismissBanner() { dismissedVersion = available }
 
     func start() {
-        Task { await checkIfDue() }
-        // Only looks at the clock each hour (so sleep doesn't matter); it
-        // contacts GitHub when a week has passed, or to retry after a failure.
-        let timer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
-            Task { @MainActor in await self?.checkIfDue() }
+        guard pollTask == nil else { return }
+        pollTask = Task { [weak self] in
+            await self?.checkIfDue()
+            // Only looks at the clock each hour (with 10m tolerance for coalescing);
+            // it contacts GitHub when a week has passed, or to retry after a failure.
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3600), tolerance: .seconds(600), clock: .continuous)
+                guard !Task.isCancelled, let self else { break }
+                await self.checkIfDue()
+            }
         }
-        timer.tolerance = 600
-        self.timer = timer
     }
 
     func checkIfDue() async {
@@ -113,10 +135,8 @@ final class UpdateChecker {
     }
 
     private static func newestRelease() async throws -> Release {
-        var request = URLRequest(url: latestAPI, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("Beeliever-macOS", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await URLSession(configuration: .ephemeral).data(for: request)
+        let request = URLRequest(url: latestAPI, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        let (data, response) = try await session.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         return try JSONDecoder().decode(Release.self, from: data)
     }

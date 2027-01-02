@@ -4,7 +4,11 @@ import SwiftUI
 struct RingsCard: View {
     @Environment(Store.self) private var store
     @Environment(\.appTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.efficiencyMode) private var efficiencyMode
     @State private var appeared = false
+
+    private var instantRings: Bool { reduceMotion || efficiencyMode.isEco }
 
     var body: some View {
         let s = store.stats
@@ -16,17 +20,15 @@ struct RingsCard: View {
     }
 
     private func matrixBody(_ s: Stats) -> some View {
-        Card(
-            matrixTitle: "TODAY_DUTY",
-            trailing: AnyView(
-                Text("TOTAL \(Dur.short(s.todayConditioning).uppercased()) // \(Dur.short(s.elapsedToday).uppercased())")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced).monospacedDigit())
-                    .foregroundStyle(Theme.Matrix.greenMid)
-            )
-        ) {
+        Card(matrixTitle: "TODAY_DUTY") {
+            Text("TOTAL \(Dur.short(s.todayConditioning).uppercased()) // \(Dur.short(s.elapsedToday).uppercased())")
+                .font(.system(size: 10, weight: .medium, design: .monospaced).monospacedDigit())
+                .foregroundStyle(Theme.Matrix.greenMid)
+        } content: {
             VStack(spacing: 7) {
                 matrixMeterRow(
                     label: "COOL",
+                    accessibleName: "Cooling",
                     fraction: s.dutyCycleCool,
                     seconds: s.todayCool,
                     labelColor: Theme.Matrix.greenHi,
@@ -38,6 +40,7 @@ struct RingsCard: View {
                 )
                 matrixMeterRow(
                     label: "HEAT",
+                    accessibleName: "Heating",
                     fraction: s.dutyCycleHeat,
                     seconds: s.todayHeat + s.todayAux,
                     labelColor: Theme.Matrix.amberHi,
@@ -49,6 +52,7 @@ struct RingsCard: View {
                 )
                 matrixMeterRow(
                     label: "FAN",
+                    accessibleName: "Fan",
                     fraction: s.dutyCycleFan,
                     seconds: s.todayFan,
                     labelColor: Theme.Matrix.greenMid,
@@ -64,6 +68,7 @@ struct RingsCard: View {
 
     private func matrixMeterRow(
         label: String,
+        accessibleName: String,
         fraction: Double,
         seconds: Int,
         labelColor: Color,
@@ -100,6 +105,8 @@ struct RingsCard: View {
                 .foregroundStyle(pctColor)
                 .frame(width: 28, alignment: .trailing)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(accessibleName): \(Dur.short(seconds)), \(pct) percent of today")
     }
 
     private func ecobeeBody(_ s: Stats) -> some View {
@@ -109,17 +116,20 @@ struct RingsCard: View {
             ("Fan", Theme.fan, s.dutyCycleFan, s.todayFan)
         ]
 
-        return Card("Today",
-                    trailing: s.vsYesterday.map { v in
-                        AnyView(HStack(spacing: 4) {
-                            DeltaBadge(fraction: v)
-                            Text("vs. this time yesterday").font(.system(size: 10.5)).foregroundStyle(.secondary)
-                        })
-                    }) {
+        return Card("Today") {
+            if let v = s.vsYesterday {
+                HStack(spacing: 4) {
+                    DeltaBadge(fraction: v)
+                    Text("vs. this time yesterday").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        } content: {
             HStack(spacing: 16) {
                 ZStack {
                     ForEach(Array(rings.enumerated()), id: \.offset) { i, ring in
-                        Ring(progress: appeared ? ring.2 : 0, color: ring.1, lineWidth: 10)
+                        Ring(progress: (appeared || instantRings) ? ring.2 : 0,
+                             color: ring.1, lineWidth: 10, shadow: !efficiencyMode.isEco)
                             .padding(CGFloat(i) * 12)
                     }
                     VStack(spacing: 0) {
@@ -132,27 +142,38 @@ struct RingsCard: View {
                     .frame(width: 44)
                 }
                 .frame(width: 116, height: 116)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Total runtime today: \(Dur.short(s.todayConditioning))")
 
                 VStack(alignment: .leading, spacing: 9) {
                     ForEach(Array(rings.enumerated()), id: \.offset) { _, ring in
+                        let pct = Int((ring.2 * 100).rounded())
                         HStack(spacing: 8) {
                             Circle().fill(ring.1).frame(width: 8, height: 8)
                             Text(ring.0).font(.system(size: 12, weight: .medium))
                             Spacer()
                             Text(Dur.short(ring.3))
                                 .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
-                            Text("\(Int((ring.2 * 100).rounded()))%")
+                            Text("\(pct)%")
                                 .font(.system(size: 10.5).monospacedDigit())
                                 .foregroundStyle(.secondary)
                                 .frame(width: 30, alignment: .trailing)
                         }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(ring.0): \(Dur.short(ring.3)), \(pct) percent of today")
                     }
                     Text("Percent of the day so far (\(Dur.short(s.elapsedToday))).")
                         .font(.system(size: 10)).foregroundStyle(.tertiary)
                 }
             }
         }
-        .onAppear { withAnimation(.spring(response: 1.1, dampingFraction: 0.8).delay(0.1)) { appeared = true } }
+        .onAppear {
+            if instantRings {
+                appeared = true
+            } else {
+                withAnimation(.spring(response: 1.1, dampingFraction: 0.8).delay(0.1)) { appeared = true }
+            }
+        }
     }
 }
 
@@ -160,6 +181,7 @@ struct Ring: View {
     var progress: Double
     var color: Color
     var lineWidth: CGFloat
+    var shadow = true
 
     var body: some View {
         ZStack {
@@ -171,8 +193,9 @@ struct Ring: View {
                                     startAngle: .degrees(0), endAngle: .degrees(360 * max(progress, 0.01))),
                     style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .shadow(color: color.opacity(0.35), radius: 3)
+                .shadow(color: shadow ? color.opacity(0.35) : .clear, radius: 3)
         }
         .padding(lineWidth / 2)
+        .accessibilityHidden(true)
     }
 }
