@@ -3,6 +3,7 @@ import SwiftUI
 struct HeroCard: View {
     @Environment(Store.self) private var store
     @Environment(\.appTheme) private var theme
+    @Environment(\.efficiencyMode) private var efficiencyMode
     var animate = true
 
     var body: some View {
@@ -20,34 +21,36 @@ struct HeroCard: View {
     private func matrixBody(t: Thermostat?, s: Stats, activity: HVACActivity) -> some View {
         let stateColor = Theme.color(for: activity, theme: .matrix)
         let climate = store.snapshot.runtime.last?.climate
+        let glow = !efficiencyMode.isEco
 
-        return Card(
-            matrixTitle: "INDOOR_SENSOR",
-            trailing: climate.map { c in
-                AnyView(
-                    Text("SCHED:\(c.uppercased())")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .tracking(0.8)
-                        .foregroundStyle(isHeat(activity) ? Theme.Matrix.amberHi : Theme.Matrix.greenMid)
-                )
+        return Card(matrixTitle: "INDOOR_SENSOR") {
+            if let climate {
+                Text("SCHED:\(climate.uppercased())")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .tracking(0.8)
+                    .foregroundStyle(isHeat(activity) ? Theme.Matrix.amberHi : Theme.Matrix.greenMid)
+                    .accessibilityLabel("Schedule: \(climate)")
             }
-        ) {
+        } content: {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(store.tempString(t?.temperature, decimals: 1))
                         .font(.system(size: 46, weight: .light, design: .monospaced).monospacedDigit())
                         .foregroundStyle(Theme.Matrix.greenHi)
-                        .shadow(color: Theme.Matrix.greenHi.opacity(0.38), radius: 8)
+                        .shadow(color: glow ? Theme.Matrix.greenHi.opacity(0.38) : .clear, radius: 8)
                         .contentTransition(.numericText())
+                        .accessibilityLabel("Indoor temperature \(store.tempString(t?.temperature, decimals: 1, unit: true))")
 
                     HStack(spacing: 10) {
                         if let h = t?.humidity {
                             Text("RH \(h)%")
                                 .foregroundStyle(Theme.Matrix.greenMid)
+                                .accessibilityLabel("Humidity \(h) percent")
                         }
                         if let hi = s.indoorHighToday, let lo = s.indoorLowToday {
                             Text("HI \(store.tempString(hi, decimals: 1)) / LO \(store.tempString(lo, decimals: 1))")
                                 .foregroundStyle(Theme.Matrix.greenDim)
+                                .accessibilityLabel("Today's indoor high \(store.tempString(hi, decimals: 1)), low \(store.tempString(lo, decimals: 1))")
                         }
                     }
                     .font(.system(size: 10.5, weight: .medium, design: .monospaced).monospacedDigit())
@@ -60,12 +63,14 @@ struct HeroCard: View {
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
                         .tracking(1.0)
                         .foregroundStyle(stateColor)
-                        .shadow(color: activity.isRunning ? stateColor.opacity(0.45) : .clear, radius: 6)
-                    Text(matrixCycleText(activity: activity))
+                        .shadow(color: (glow && activity.isRunning) ? stateColor.opacity(0.45) : .clear, radius: 6)
+                    cycleDurationLabel(activity: activity, matrix: true)
                         .font(.system(size: 9.5, design: .monospaced).monospacedDigit())
                         .foregroundStyle(Theme.Matrix.greenDim)
                 }
                 .frame(width: 106)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("System status: \(activity.label), \(cycleText(activity: activity, now: Date()))")
             }
 
             // Borderless aligned key/value telemetry strip
@@ -86,6 +91,7 @@ struct HeroCard: View {
                                 .lineLimit(1)
                         }
                         .font(.system(size: 10.5, weight: .medium, design: .monospaced).monospacedDigit())
+                        .accessibilityElement(children: .combine)
                     }
                 }
                 .padding(.top, 4)
@@ -125,18 +131,22 @@ struct HeroCard: View {
                     Text("INDOOR")
                         .font(.system(size: 10.5, weight: .semibold)).tracking(0.8)
                         .foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isHeader)
                     HStack(alignment: .firstTextBaseline, spacing: 0) {
                         Text(store.tempString(t?.temperature, decimals: 1))
                             .font(.system(size: 50, weight: .thin, design: .rounded).monospacedDigit())
                             .contentTransition(.numericText())
+                            .accessibilityLabel("Indoor temperature \(store.tempString(t?.temperature, decimals: 1, unit: true))")
                     }
                     HStack(spacing: 10) {
                         if let h = t?.humidity {
                             Label("\(h)%", systemImage: "humidity.fill")
+                                .accessibilityLabel("Humidity \(h) percent")
                         }
                         if let hi = s.indoorHighToday, let lo = s.indoorLowToday {
                             Label("\(store.tempString(hi, decimals: 1)) / \(store.tempString(lo, decimals: 1))",
                                   systemImage: "arrow.up.arrow.down")
+                                .accessibilityLabel("Today's indoor high \(store.tempString(hi, decimals: 1)), low \(store.tempString(lo, decimals: 1))")
                         }
                     }
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
@@ -150,11 +160,13 @@ struct HeroCard: View {
                     Text(activity.label)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Theme.color(for: activity))
-                    Text(cycleText(activity: activity))
+                    cycleDurationLabel(activity: activity, matrix: false)
                         .font(.system(size: 10.5).monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
                 .frame(width: 120)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("System status: \(activity.label), \(cycleText(activity: activity, now: Date()))")
             }
 
             FlowRow {
@@ -179,6 +191,19 @@ struct HeroCard: View {
         }
     }
 
+    @ViewBuilder
+    private func cycleDurationLabel(activity: HVACActivity, matrix: Bool) -> some View {
+        if animate {
+            TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                Text(matrix ? matrixCycleText(activity: activity, now: ctx.date)
+                            : cycleText(activity: activity, now: ctx.date))
+            }
+        } else {
+            Text(matrix ? matrixCycleText(activity: activity, now: Date())
+                        : cycleText(activity: activity, now: Date()))
+        }
+    }
+
     private func isHeat(_ activity: HVACActivity) -> Bool {
         switch activity {
         case .heating, .auxHeat: return true
@@ -196,26 +221,31 @@ struct HeroCard: View {
         }
     }
 
-    private func cycleText(activity: HVACActivity) -> String {
+    private func isCurrentCycleFresh(_ c: Cycle, now: Date) -> Bool {
+        guard let lastSample = store.stats.lastSampleDate else { return false }
+        return now.timeIntervalSince(lastSample) < 35 * 60 && c.end >= lastSample
+    }
+
+    private func cycleText(activity: HVACActivity, now: Date) -> String {
         let s = store.stats
-        if activity.isRunning, activity != .fan, let c = s.currentCycle {
-            return "running \(Dur.short(Date().timeIntervalSince(c.start)))"
+        if activity.isRunning, activity != .fan, let c = s.currentCycle, isCurrentCycleFresh(c, now: now) {
+            return "running \(Dur.short(max(0, now.timeIntervalSince(c.start))))"
         }
         if activity.isRunning { return "just started" }
         if let end = s.lastCycleEnd {
-            return "idle \(Dur.short(max(0, Date().timeIntervalSince(end))))"
+            return "idle \(Dur.short(max(0, now.timeIntervalSince(end))))"
         }
         return " "
     }
 
-    private func matrixCycleText(activity: HVACActivity) -> String {
+    private func matrixCycleText(activity: HVACActivity, now: Date) -> String {
         let s = store.stats
-        if activity.isRunning, activity != .fan, let c = s.currentCycle {
-            return "RUN \(Dur.short(Date().timeIntervalSince(c.start)).uppercased())"
+        if activity.isRunning, activity != .fan, let c = s.currentCycle, isCurrentCycleFresh(c, now: now) {
+            return "RUN \(Dur.short(max(0, now.timeIntervalSince(c.start))).uppercased())"
         }
         if activity.isRunning { return "RUN INIT" }
         if let end = s.lastCycleEnd {
-            return "IDLE \(Dur.short(max(0, Date().timeIntervalSince(end))).uppercased())"
+            return "IDLE \(Dur.short(max(0, now.timeIntervalSince(end))).uppercased())"
         }
         return " "
     }
@@ -223,9 +253,13 @@ struct HeroCard: View {
 
 /// Raw oscilloscope/radar reticle for Matrix // Raw mode.
 struct MatrixReticle: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.efficiencyMode) private var efficiencyMode
     var activity: HVACActivity
     var animate = true
     @State private var spin = false
+
+    private var shouldAnimate: Bool { animate && !reduceMotion && !efficiencyMode.isEco && activity.isRunning }
 
     private var mainColor: Color { Theme.color(for: activity, theme: .matrix) }
     private var dimColor: Color {
@@ -306,7 +340,7 @@ struct MatrixReticle: View {
                     .trim(from: 0, to: 0.64)
                     .stroke(mainColor, style: StrokeStyle(lineWidth: 2, lineCap: .butt))
                     .rotationEffect(.degrees(spin ? 270 : -90))
-                    .shadow(color: mainColor.opacity(0.5), radius: 4)
+                    .shadow(color: efficiencyMode.isEco ? .clear : mainColor.opacity(0.5), radius: 4)
             }
 
             VStack(spacing: 1) {
@@ -320,25 +354,38 @@ struct MatrixReticle: View {
                     .foregroundStyle(subColor)
             }
         }
-        .onAppear { startSpin() }
-        .onChange(of: activity) { startSpin() }
+        .accessibilityHidden(true)
+        .onAppear { syncSpin() }
+        .onDisappear { stopSpin() }
+        .onChange(of: shouldAnimate) { syncSpin() }
+        .onChange(of: activity) { syncSpin() }
     }
 
-    private func startSpin() {
-        guard animate, activity.isRunning else { spin = false; return }
-        spin = false
+    private func syncSpin() {
+        stopSpin()
+        guard shouldAnimate else { return }
         withAnimation(.linear(duration: activity == .fan ? 3 : 7).repeatForever(autoreverses: false)) {
             spin = true
         }
+    }
+
+    private func stopSpin() {
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) { spin = false }
     }
 }
 
 /// A glowing orb: a rotating gradient ring and an animated icon while running.
 struct StatusOrb: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.efficiencyMode) private var efficiencyMode
     var activity: HVACActivity
     var animate = true
     @State private var spin = false
     @State private var breathe = false
+
+    private var shouldAnimate: Bool { animate && !reduceMotion && !efficiencyMode.isEco && activity.isRunning }
 
     var body: some View {
         let color = Theme.color(for: activity)
@@ -359,15 +406,18 @@ struct StatusOrb: View {
                                             center: .center, startAngle: .degrees(0), endAngle: .degrees(260)),
                             style: StrokeStyle(lineWidth: 5, lineCap: .round))
                     .rotationEffect(.degrees(spin ? 360 : 0))
-                    .shadow(color: color.opacity(0.7), radius: 6)
+                    .shadow(color: efficiencyMode.isEco ? .clear : color.opacity(0.7), radius: 6)
             }
 
             icon
                 .font(.system(size: 34, weight: .medium))
                 .foregroundStyle(activity.isRunning ? AnyShapeStyle(Theme.gradient(for: activity)) : AnyShapeStyle(.secondary))
         }
-        .onAppear { startAnimations() }
-        .onChange(of: activity) { startAnimations() }
+        .accessibilityHidden(true)
+        .onAppear { syncAnimations() }
+        .onDisappear { stopAnimations() }
+        .onChange(of: shouldAnimate) { syncAnimations() }
+        .onChange(of: activity) { syncAnimations() }
     }
 
     @ViewBuilder private var icon: some View {
@@ -376,18 +426,26 @@ struct StatusOrb: View {
         case .cooling, .fan:
             image.rotationEffect(.degrees(spin ? (activity == .fan ? 720 : 180) : 0))
         case .heating, .auxHeat:
-            image.symbolEffect(.pulse, options: .repeating, isActive: animate)
+            image.symbolEffect(.pulse, options: .repeating, isActive: shouldAnimate)
         case .idle:
             image
         }
     }
 
-    private func startAnimations() {
-        guard animate, activity.isRunning else { spin = false; breathe = false; return }
-        spin = false
-        breathe = false
+    private func syncAnimations() {
+        stopAnimations()
+        guard shouldAnimate else { return }
         withAnimation(.linear(duration: activity == .fan ? 2.5 : 6).repeatForever(autoreverses: false)) { spin = true }
         withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: true)) { breathe = true }
+    }
+
+    private func stopAnimations() {
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) {
+            spin = false
+            breathe = false
+        }
     }
 }
 

@@ -23,6 +23,7 @@ struct SettingsView: View {
             }
         }
         .background(MatrixWindowChrome(isMatrix: isMatrix, isPopover: false))
+        .environment(\.efficiencyMode, prefs.efficiencyMode)
         .preferredColorScheme(isMatrix ? .dark : nil)
         // Resizable; ideal size shows every tab without scrolling.
         .frame(minWidth: 460, idealWidth: 540, maxWidth: .infinity,
@@ -65,6 +66,7 @@ private struct MatrixSettingsView: View {
                                 .background(active ? Theme.Matrix.greenHi : Color.clear)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(active ? .isSelected : [])
                     }
                 }
             }
@@ -87,7 +89,9 @@ private struct MatrixSettingsView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Theme.Matrix.bg.ignoresSafeArea())
-        .overlay { ScanlineOverlay().ignoresSafeArea() }
+        .overlay {
+            if !prefs.efficiencyMode.isEco { ScanlineOverlay().ignoresSafeArea() }
+        }
         .environment(\.appTheme, .matrix)
     }
 }
@@ -100,6 +104,7 @@ private struct MatrixConnectionTab: View {
     @State private var isError = false
     @State private var testing = false
     @State private var launchAtLogin = false
+    @State private var loginError: String?
 
     var body: some View {
         @Bindable var prefs = prefs
@@ -153,7 +158,20 @@ private struct MatrixConnectionTab: View {
                         .frame(maxWidth: 280)
                 }
 
-                Text("DEFAULT: \(Preferences.defaultBaseURL.uppercased())")
+                Text(prefs.isBaseURLValid
+                     ? "DEFAULT: \(Preferences.defaultBaseURL.uppercased())"
+                     : "[WARN] INVALID URL — FALLING BACK TO \(Preferences.defaultBaseURL.uppercased())")
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(prefs.isBaseURLValid ? Theme.Matrix.greenDim : Theme.Matrix.amberHi)
+
+                MatrixChoiceRow(
+                    "RESOURCE_MODE",
+                    options: [(.full, "FULL"), (.eco, "LIGHT / ECO")],
+                    selection: $prefs.efficiencyMode
+                )
+                .onChange(of: prefs.efficiencyMode) { store.reschedule() }
+
+                Text("LIGHT / ECO PAUSES ANIMATIONS, POLLS AT >=10M IN BACKGROUND, AND LOADS CHARTS ON DEMAND.")
                     .font(.system(size: 9.5, design: .monospaced))
                     .foregroundStyle(Theme.Matrix.greenDim)
 
@@ -168,7 +186,17 @@ private struct MatrixConnectionTab: View {
                     .onChange(of: prefs.demoMode) { Task { await store.refresh() } }
 
                 MatrixToggleRow("OPEN_AT_LOGIN", isOn: $launchAtLogin)
-                    .onChange(of: launchAtLogin) { _, v in prefs.launchAtLogin = v }
+                    .onChange(of: launchAtLogin) { _, v in
+                        guard v != prefs.launchAtLogin else { return }
+                        loginError = prefs.setLaunchAtLogin(v)
+                        launchAtLogin = prefs.launchAtLogin
+                    }
+
+                if let loginError {
+                    Text("[ERR] \(loginError.uppercased())")
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(Theme.Matrix.amberHi)
+                }
             }
         }
     }
@@ -288,10 +316,11 @@ private struct MatrixUpdatesTab: View {
                 .buttonStyle(.plain)
                 .disabled(updates.isBusy)
 
-                if case .notInstalled = updates.status {
-                    Text("[ERR] UPDATE NOT INSTALLED")
+                if case .notInstalled(let reason) = updates.status {
+                    Text("[ERR] \(reason.uppercased())")
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(Theme.Matrix.amberHi)
+                        .lineLimit(2)
                 } else if updates.status == .failed {
                     Text("[ERR] GITHUB UNREACHABLE")
                         .font(.system(size: 10.5, design: .monospaced))
@@ -421,6 +450,8 @@ private struct MatrixToggleRow: View {
                     .background(isOn ? Theme.Matrix.greenHi : Color.clear)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(label.replacingOccurrences(of: "_", with: " ").lowercased())
+            .accessibilityValue(isOn ? "On" : "Off")
         }
     }
 }
@@ -456,6 +487,7 @@ private struct MatrixChoiceRow<T: Hashable>: View {
                             .background(active ? Theme.Matrix.greenHi : Color.clear)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(active ? .isSelected : [])
                 }
             }
         }
@@ -517,6 +549,7 @@ private struct ConnectionSettings: View {
     @State private var status: String?
     @State private var testing = false
     @State private var launchAtLogin = false
+    @State private var loginError: String?
 
     var body: some View {
         @Bindable var prefs = prefs
@@ -546,7 +579,16 @@ private struct ConnectionSettings: View {
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: 300)
                 }
-                Text("Leave as \(Preferences.defaultBaseURL) unless you self-host beestat.")
+                Text(prefs.isBaseURLValid
+                     ? "Leave as \(Preferences.defaultBaseURL) unless you self-host beestat."
+                     : "Enter a full http:// or https:// URL; using default until valid.")
+                    .font(.caption)
+                    .foregroundStyle(prefs.isBaseURLValid ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.heat))
+                Picker("Resource mode", selection: $prefs.efficiencyMode) {
+                    ForEach(EfficiencyMode.allCases) { Text($0.label).tag($0) }
+                }
+                .onChange(of: prefs.efficiencyMode) { store.reschedule() }
+                Text("Light (Eco) pauses animations, polls at least every 10 minutes in the background, and loads charts only when you open the menu bar panel.")
                     .font(.caption).foregroundStyle(.secondary)
                 Picker("Refresh every", selection: $prefs.refreshMinutes) {
                     Text("2 minutes").tag(2)
@@ -558,7 +600,14 @@ private struct ConnectionSettings: View {
                 Toggle("Demo mode (made-up data)", isOn: $prefs.demoMode)
                     .onChange(of: prefs.demoMode) { Task { await store.refresh() } }
                 Toggle("Open at login", isOn: $launchAtLogin)
-                    .onChange(of: launchAtLogin) { _, v in prefs.launchAtLogin = v }
+                    .onChange(of: launchAtLogin) { _, v in
+                        guard v != prefs.launchAtLogin else { return }
+                        loginError = prefs.setLaunchAtLogin(v)
+                        launchAtLogin = prefs.launchAtLogin
+                    }
+                if let loginError {
+                    Text(loginError).font(.caption).foregroundStyle(Theme.aux)
+                }
             }
         }
         .formStyle(.grouped)

@@ -1,14 +1,45 @@
 import SwiftUI
 import AppKit
 
-/// The menu bar item. Rendered to an image so it can turn into a colored pill
-/// (or transparent Matrix phosphor telemetry) while running or in Matrix mode.
+/// The menu bar item. Uses native SwiftUI for monochrome mode (zero offscreen bitmap work)
+/// and a cached raster image only when drawing a colored pill or Matrix phosphor text.
 struct MenuBarLabel: View {
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorScheme) private var colorScheme
     let store: Store
     let prefs: Preferences
 
     var body: some View {
-        Image(nsImage: render())
+        let t = store.snapshot.thermostat
+        let activity = t?.activity ?? .idle
+        let tempText = t.map { store.tempString($0.temperature) } ?? "--°"
+
+        if prefs.theme.isMatrix {
+            let payload = matrixPayload(t: t, activity: activity, tempText: tempText)
+            let colored = prefs.menuBarStyle == .pill
+            Image(nsImage: renderMatrix(payload: payload, activity: activity, colored: colored))
+                .accessibilityLabel("Beeliever: \(payload), \(activity.label)")
+        } else {
+            let symbol = (t == nil && store.lastError != nil)
+                ? "exclamationmark.triangle"
+                : (activity.isRunning ? activity.symbol : "thermometer.medium")
+            let text = ecobeeText(t: t, tempText: tempText)
+            let pill = prefs.menuBarStyle == .pill && activity.isRunning
+
+            if pill {
+                Image(nsImage: renderEcobeePill(symbol: symbol, text: text, activity: activity))
+                    .accessibilityLabel("Beeliever: \(text), \(activity.label)")
+            } else {
+                HStack(spacing: 3) {
+                    Image(systemName: symbol)
+                        .font(.system(size: 11.5, weight: .bold))
+                    Text(text)
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded).monospacedDigit())
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Beeliever: \(text), \(activity.label)")
+            }
+        }
     }
 
     @MainActor
@@ -16,55 +47,55 @@ struct MenuBarLabel: View {
     @MainActor
     private static var cachedImage: NSImage?
 
-    @MainActor
-    private func render() -> NSImage {
-        let t = store.snapshot.thermostat
-        let activity = t?.activity ?? .idle
-        let tempText = t.map { store.tempString($0.temperature) } ?? "--°"
-        let scale = NSScreen.main?.backingScaleFactor ?? 2
-        let isDarkBar = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) != .aqua
-
-        if prefs.theme.isMatrix {
-            var payload = "\(matrixTag(activity, hasError: t == nil && store.lastError != nil)) \(tempText)"
-            if prefs.showOutdoorInMenuBar, let out = t?.weather.temperature {
-                payload += "/" + store.tempString(out)
-            }
-            if prefs.showRuntimeInMenuBar, t != nil {
-                payload += " " + Dur.short(store.stats.todayConditioning)
-            }
-            let colored = prefs.menuBarStyle == .pill
-            let key = "M|\(payload)|\(activity)|\(colored)|\(isDarkBar)|\(scale)"
-            if key == Self.cacheKey, let img = Self.cachedImage { return img }
-            let content = MatrixMenuBarContent(text: "[\(payload)]", activity: activity, colored: colored, isDarkBar: isDarkBar)
-            let renderer = ImageRenderer(content: content)
-            renderer.scale = scale
-            let image = renderer.nsImage ?? NSImage(systemSymbolName: "terminal", accessibilityDescription: nil)!
-            image.isTemplate = !colored
-            image.accessibilityDescription = "\(payload), \(activity.label)"
-            Self.cacheKey = key
-            Self.cachedImage = image
-            return image
+    private func matrixPayload(t: Thermostat?, activity: HVACActivity, tempText: String) -> String {
+        var payload = "\(matrixTag(activity, hasError: t == nil && store.lastError != nil)) \(tempText)"
+        if prefs.showOutdoorInMenuBar, let out = t?.weather.temperature {
+            payload += "/" + store.tempString(out)
         }
+        if prefs.showRuntimeInMenuBar, t != nil {
+            payload += " " + Dur.short(store.stats.todayConditioning)
+        }
+        return payload
+    }
 
-        var symbol = activity.isRunning ? activity.symbol : "thermometer.medium"
+    private func ecobeeText(t: Thermostat?, tempText: String) -> String {
         var text = tempText
-
-        if t == nil && store.lastError != nil { symbol = "exclamationmark.triangle" }
         if prefs.showOutdoorInMenuBar, let out = t?.weather.temperature {
             text += " / " + store.tempString(out)
         }
         if prefs.showRuntimeInMenuBar, t != nil {
             text += "  " + Dur.short(store.stats.todayConditioning)
         }
+        return text
+    }
 
-        let pill = prefs.menuBarStyle == .pill && activity.isRunning
-        let key = "E|\(symbol)|\(text)|\(activity)|\(pill)|\(scale)"
+    @MainActor
+    private func renderMatrix(payload: String, activity: HVACActivity, colored: Bool) -> NSImage {
+        let scale = max(1, displayScale)
+        let isDarkBar = colorScheme == .dark
+        let key = "M|\(payload)|\(activity)|\(colored)|\(isDarkBar)|\(scale)"
         if key == Self.cacheKey, let img = Self.cachedImage { return img }
-        let content = MenuBarContent(symbol: symbol, text: text, activity: activity, pill: pill)
+        let content = MatrixMenuBarContent(text: "[\(payload)]", activity: activity, colored: colored, isDarkBar: isDarkBar)
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = scale
+        let image = renderer.nsImage ?? NSImage(systemSymbolName: "terminal", accessibilityDescription: nil)!
+        image.isTemplate = !colored
+        image.accessibilityDescription = "\(payload), \(activity.label)"
+        Self.cacheKey = key
+        Self.cachedImage = image
+        return image
+    }
+
+    @MainActor
+    private func renderEcobeePill(symbol: String, text: String, activity: HVACActivity) -> NSImage {
+        let scale = max(1, displayScale)
+        let key = "E|\(symbol)|\(text)|\(activity)|\(scale)"
+        if key == Self.cacheKey, let img = Self.cachedImage { return img }
+        let content = MenuBarContent(symbol: symbol, text: text, activity: activity, pill: true)
         let renderer = ImageRenderer(content: content)
         renderer.scale = scale
         let image = renderer.nsImage ?? NSImage(systemSymbolName: "thermometer.medium", accessibilityDescription: nil)!
-        image.isTemplate = !pill
+        image.isTemplate = false
         image.accessibilityDescription = "\(text), \(activity.label)"
         Self.cacheKey = key
         Self.cachedImage = image

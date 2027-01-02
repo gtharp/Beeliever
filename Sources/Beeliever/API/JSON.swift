@@ -58,12 +58,19 @@ enum JSON: Sendable {
         }
     }
 
-    var int: Int? { double.map { Int($0) } }
+    var int: Int? {
+        guard let d = double, d.isFinite, d >= Double(Int.min), d < Double(Int.max) else { return nil }
+        return Int(d)
+    }
 
     var string: String? {
         switch self {
         case .string(let s): return s
-        case .number(let n): return n == n.rounded() ? String(Int(n)) : String(n)
+        case .number(let n):
+            if n.isFinite, n == n.rounded(), n >= Double(Int.min), n < Double(Int.max) {
+                return String(Int(n))
+            }
+            return String(n)
         default: return nil
         }
     }
@@ -92,4 +99,37 @@ enum JSON: Sendable {
     }
 
     var isNull: Bool { if case .null = self { return true }; return false }
+
+    /// Converts back into Foundation types suitable for `JSONSerialization`.
+    var foundationObject: Any {
+        switch self {
+        case .null: return NSNull()
+        case .bool(let b): return b
+        case .number(let n):
+            if n.isFinite, n == n.rounded(), n >= Double(Int.min), n < Double(Int.max) {
+                return Int(n)
+            }
+            return n
+        case .string(let s): return s
+        case .array(let a): return a.map(\.foundationObject)
+        case .object(let o): return o.mapValues(\.foundationObject)
+        }
+    }
+
+    static func int(_ value: Int) -> JSON { .number(Double(value)) }
+}
+
+extension JSON: ExpressibleByStringLiteral, ExpressibleByIntegerLiteral,
+                ExpressibleByFloatLiteral, ExpressibleByBooleanLiteral,
+                ExpressibleByArrayLiteral, ExpressibleByDictionaryLiteral,
+                ExpressibleByNilLiteral {
+    init(stringLiteral value: String) { self = .string(value) }
+    init(integerLiteral value: Int) { self = .number(Double(value)) }
+    init(floatLiteral value: Double) { self = .number(value) }
+    init(booleanLiteral value: Bool) { self = .bool(value) }
+    init(arrayLiteral elements: JSON...) { self = .array(elements) }
+    init(dictionaryLiteral elements: (String, JSON)...) {
+        self = .object(Dictionary(uniqueKeysWithValues: elements))
+    }
+    init(nilLiteral: ()) { self = .null }
 }

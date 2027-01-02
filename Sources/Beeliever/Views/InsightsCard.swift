@@ -17,41 +17,42 @@ struct InsightsCard: View {
     }
 
     private func matrixBody(s: Stats, t: Thermostat?) -> some View {
-        Card(
-            matrixTitle: "SYSTEM_INSIGHTS",
-            trailing: AnyView(
-                Text("30D WINDOW")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(Theme.Matrix.greenDim)
-            )
-        ) {
+        Card(matrixTitle: "SYSTEM_INSIGHTS") {
+            Text("30D WINDOW")
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(Theme.Matrix.greenDim)
+        } content: {
             VStack(spacing: 7) {
                 matrixRow(
                     "CYCLES_TODAY",
                     s.cyclesToday.isEmpty ? "NONE"
                         : "\(s.cyclesToday.count)" + (s.averageCycleToday.map { " · AVG \(Dur.short($0))" } ?? ""),
-                    valueColor: Theme.Matrix.greenHi
+                    valueColor: Theme.Matrix.greenHi,
+                    accessibleTitle: "Cycles today"
                 )
 
                 if let longest = s.longestCycleToday {
                     matrixRow(
                         "LONGEST_CYCLE",
                         "\(Dur.short(longest.duration)) @ \(longest.start.formatted(.dateTime.hour().minute()))",
-                        valueColor: Theme.Matrix.greenMid
+                        valueColor: Theme.Matrix.greenMid,
+                        accessibleTitle: "Longest cycle"
                     )
                 }
 
                 matrixRow(
                     "EST_COST",
                     String(format: "$%.2f · $%.0fw · $%.0fm", s.costToday, s.costWeek, s.costMonth),
-                    valueColor: Theme.Matrix.amberHi
+                    valueColor: Theme.Matrix.amberHi,
+                    accessibleTitle: "Estimated cost"
                 )
 
                 if let busiest = s.busiestDay, busiest.cool + busiest.heat + busiest.aux > 0 {
                     matrixRow(
                         "BUSIEST_30D",
                         "\(busiest.date.formatted(.dateTime.month(.abbreviated).day()).uppercased()) · \(Dur.short(busiest.cool + busiest.heat + busiest.aux))",
-                        valueColor: Theme.Matrix.amberHi
+                        valueColor: Theme.Matrix.amberHi,
+                        accessibleTitle: "Busiest day in 30 days"
                     )
                 }
 
@@ -60,7 +61,8 @@ struct InsightsCard: View {
                     matrixRow(
                         "SENSITIVITY",
                         "+\(Int(abs(perDegree).rounded()))m/d per \(store.useCelsius ? "°C" : "°F")",
-                        valueColor: Theme.Matrix.amberHi
+                        valueColor: Theme.Matrix.amberHi,
+                        accessibleTitle: "Weather sensitivity"
                     )
                 }
 
@@ -74,14 +76,15 @@ struct InsightsCard: View {
                     matrixRow(
                         "LAST_SAMPLE",
                         last.addingTimeInterval(300).formatted(.dateTime.hour().minute()),
-                        valueColor: Theme.Matrix.greenMid
+                        valueColor: Theme.Matrix.greenMid,
+                        accessibleTitle: "History through"
                     )
                 }
             }
         }
     }
 
-    private func matrixRow(_ key: String, _ value: String, valueColor: Color) -> some View {
+    private func matrixRow(_ key: String, _ value: String, valueColor: Color, accessibleTitle: String) -> some View {
         HStack(alignment: .lastTextBaseline, spacing: 6) {
             Text(key)
                 .font(.system(size: 10.5, design: .monospaced))
@@ -94,6 +97,8 @@ struct InsightsCard: View {
                 .lineLimit(1)
                 .fixedSize()
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(accessibleTitle): \(value)")
     }
 
     private func ecobeeBody(s: Stats, t: Thermostat?) -> some View {
@@ -148,6 +153,8 @@ struct InsightsCard: View {
                 .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                 .multilineTextAlignment(.trailing)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title): \(value)")
     }
 }
 
@@ -156,10 +163,12 @@ private struct MatrixFilterRow: View {
     var used: Double
 
     var body: some View {
-        let warn = used > 0.7
+        let clamped = max(0, used)
+        let warn = clamped > 0.7
         let activeColor = warn ? Theme.Matrix.amberHi : Theme.Matrix.greenHi
         let inactiveColor = warn ? Theme.Matrix.amberFaint : Theme.Matrix.greenFaint
         let key = filter.key == "furnace" ? "FILTER_LIFE" : Theme.Matrix.formatNodeName(filter.name)
+        let pct = Int((clamped * 100).rounded())
 
         HStack(alignment: .center, spacing: 6) {
             Text(key)
@@ -168,7 +177,7 @@ private struct MatrixFilterRow: View {
                 .fixedSize()
             MatrixDotLeader()
             MatrixBlockBar(
-                fraction: used,
+                fraction: clamped,
                 segments: 12,
                 activeColor: activeColor,
                 inactiveColor: inactiveColor,
@@ -177,12 +186,14 @@ private struct MatrixFilterRow: View {
                 glow: false
             )
             .frame(width: 66)
-            Text("\(Int((used * 100).rounded()))%")
+            Text("\(pct)%")
                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced).monospacedDigit())
                 .foregroundStyle(activeColor)
                 .fixedSize()
         }
         .help(filter.lastChanged.map { "Last changed \($0)" } ?? "")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(filter.name): \(pct) percent used")
     }
 }
 
@@ -191,7 +202,9 @@ private struct FilterRow: View {
     var used: Double
 
     var body: some View {
-        let color: Color = used > 0.9 ? Theme.aux : used > 0.7 ? Theme.outdoor : Theme.fan
+        let clamped = max(0, used)
+        let color: Color = clamped > 0.9 ? Theme.aux : clamped > 0.7 ? Theme.outdoor : Theme.fan
+        let pct = Int((clamped * 100).rounded())
         HStack(spacing: 8) {
             Image(systemName: "aqi.medium")
                 .font(.system(size: 11, weight: .semibold))
@@ -202,13 +215,15 @@ private struct FilterRow: View {
             GeometryReader { g in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.primary.opacity(0.08))
-                    Capsule().fill(color).frame(width: g.size.width * min(used, 1))
+                    Capsule().fill(color).frame(width: g.size.width * min(clamped, 1))
                 }
             }
             .frame(width: 70, height: 6)
-            Text("\(Int((used * 100).rounded()))% used")
+            Text("\(pct)% used")
                 .font(.system(size: 11.5, weight: .medium).monospacedDigit())
         }
         .help(filter.lastChanged.map { "Last changed \($0)" } ?? "")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(filter.name): \(pct) percent used")
     }
 }

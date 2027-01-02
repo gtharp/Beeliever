@@ -12,7 +12,7 @@ final class SnapshotterTests: XCTestCase {
         prefs.demoMode = true
         prefs.theme = .ecobee
         prefs.menuBarStyle = .minimal
-        Snapshotter.render(store: Store(prefs: prefs), prefs: prefs, updates: UpdateChecker(),
+        Snapshotter.render(store: Store(prefs: prefs), prefs: prefs, updates: UpdateChecker(persistent: false),
                            to: folder.appendingPathComponent("a.png").path)
 
         XCTAssertEqual(prefs.theme, .ecobee)

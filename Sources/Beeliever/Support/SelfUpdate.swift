@@ -3,10 +3,20 @@ import Security
 
 /// Swaps this app for a newer release and restarts it.
 enum SelfUpdate {
-    struct Problem: LocalizedError {
+    struct Problem: LocalizedError, Sendable {
         let errorDescription: String?
         init(_ text: String) { errorDescription = text }
     }
+
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 300
+        config.urlCache = nil
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+        config.httpAdditionalHeaders = ["User-Agent": "Beeliever-macOS/\(version)"]
+        return URLSession(configuration: config)
+    }()
 
     /// False for development builds, and where macOS won't let this copy be replaced.
     static let isPossible: Bool = {
@@ -19,15 +29,18 @@ enum SelfUpdate {
     /// Downloads a zipped release, makes sure it comes from the same developer, and puts it
     /// where this app is. `isNewer` says whether its version should replace this one.
     static func install(_ download: URL, isNewer: @Sendable (String) -> Bool) async throws {
+        guard download.scheme?.lowercased() == "https" else {
+            throw Problem("The download link isn't using HTTPS.")
+        }
         let files = FileManager.default, current = Bundle.main.bundleURL
-        let (zip, response) = try await URLSession(configuration: .ephemeral).download(from: download)
+        let (zip, response) = try await session.download(from: download)
         defer { try? files.removeItem(at: zip) }
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
 
         // On the same disk as the app, so the swap is a single step.
         let folder = try files.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: current, create: true)
         defer { try? files.removeItem(at: folder) }
-        try run("/usr/bin/ditto", "-x", "-k", zip.path, folder.path)
+        try await run("/usr/bin/ditto", "-x", "-k", zip.path, folder.path)
         guard let new = try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
             .first(where: { $0.pathExtension == "app" }) else { throw Problem("The download has no app in it.") }
         try verify(new, against: requirement(), isNewer: isNewer)
@@ -74,12 +87,23 @@ enum SelfUpdate {
         return rule
     }
 
-    private static func run(_ tool: String, _ arguments: String...) throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: tool)
-        process.arguments = arguments
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw Problem("The download is damaged.") }
+    private static func run(_ tool: String, _ arguments: String...) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: tool)
+            process.arguments = arguments
+            process.terminationHandler = { finished in
+                if finished.terminationStatus == 0 {
+                    continuation.resume()
+                } else {
+                    continuation.resume(throwing: Problem("The download is damaged."))
+                }
+            }
+            do {
+                try process.run()
+            } catch {
+                continuation.resume(throwing: error)
+            }
+        }
     }
 }

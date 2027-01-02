@@ -1,6 +1,6 @@
 import Foundation
 
-struct Cycle: Identifiable, Equatable {
+struct Cycle: Identifiable, Equatable, Sendable {
     var id: Date { start }
     var start: Date
     var end: Date
@@ -19,15 +19,35 @@ struct CostConfig: Sendable {
     var blowerKW: Double
     var heatingKW: Double
 
+    init(
+        coolingKW: Double,
+        pricePerKWh: Double,
+        heatSource: HeatSourcePref,
+        furnaceBTU: Double,
+        gasPricePerCCF: Double,
+        blowerKW: Double,
+        heatingKW: Double
+    ) {
+        self.coolingKW = max(0, coolingKW)
+        self.pricePerKWh = max(0, pricePerKWh)
+        self.heatSource = heatSource
+        self.furnaceBTU = max(0, furnaceBTU)
+        self.gasPricePerCCF = max(0, gasPricePerCCF)
+        self.blowerKW = max(0, blowerKW)
+        self.heatingKW = max(0, heatingKW)
+    }
+
     @MainActor
     init(prefs: Preferences) {
-        coolingKW = prefs.coolingKW
-        pricePerKWh = prefs.pricePerKWh
-        heatSource = prefs.heatSource
-        furnaceBTU = prefs.furnaceBTU
-        gasPricePerCCF = prefs.gasPricePerCCF
-        blowerKW = prefs.blowerKW
-        heatingKW = prefs.heatingKW
+        self.init(
+            coolingKW: prefs.coolingKW,
+            pricePerKWh: prefs.pricePerKWh,
+            heatSource: prefs.heatSource,
+            furnaceBTU: prefs.furnaceBTU,
+            gasPricePerCCF: prefs.gasPricePerCCF,
+            blowerKW: prefs.blowerKW,
+            heatingKW: prefs.heatingKW
+        )
     }
 
     func usesGasHeat(thermostat: Thermostat?) -> Bool {
@@ -111,7 +131,8 @@ struct Stats: Equatable, Sendable {
         startOfToday = cal.startOfDay(for: now)
         elapsedToday = now.timeIntervalSince(startOfToday)
 
-        let startOfYesterday = startOfToday.addingTimeInterval(-86_400)
+        let startOfYesterday = cal.date(byAdding: .day, value: -1, to: startOfToday)
+            ?? startOfToday.addingTimeInterval(-86_400)
         let yesterdayCutoff = startOfYesterday.addingTimeInterval(elapsedToday)
         let cutoff24 = now.addingTimeInterval(-24 * 3600)
 
@@ -323,11 +344,6 @@ struct Stats: Equatable, Sendable {
         guard abs(denom) > 0.0001 else { return nil }
         return (n * sxy - sx * sy) / denom
     }
-
-    static func == (a: Stats, b: Stats) -> Bool {
-        a.startOfToday == b.startOfToday && a.todaySamples == b.todaySamples && a.days == b.days
-            && a.costToday == b.costToday && a.warmestSensor == b.warmestSensor
-    }
 }
 
 // MARK: - Formatting helpers
@@ -336,7 +352,8 @@ enum Dur {
     /// 3h 12m, 45m, 0m
     static func short(_ seconds: Int) -> String { short(TimeInterval(seconds)) }
     static func short(_ seconds: TimeInterval) -> String {
-        let m = Int((seconds / 60).rounded())
+        guard seconds.isFinite else { return "0m" }
+        let m = max(0, Int((seconds / 60).rounded()))
         if m >= 60 { return "\(m / 60)h \(String(format: "%02d", m % 60))m" }
         return "\(m)m"
     }

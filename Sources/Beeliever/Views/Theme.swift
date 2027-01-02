@@ -5,10 +5,19 @@ private struct AppThemeKey: EnvironmentKey {
     static let defaultValue: AppTheme = .ecobee
 }
 
+private struct EfficiencyModeKey: EnvironmentKey {
+    static let defaultValue: EfficiencyMode = .full
+}
+
 extension EnvironmentValues {
     var appTheme: AppTheme {
         get { self[AppThemeKey.self] }
         set { self[AppThemeKey.self] = newValue }
+    }
+
+    var efficiencyMode: EfficiencyMode {
+        get { self[EfficiencyModeKey.self] }
+        set { self[EfficiencyModeKey.self] = newValue }
     }
 }
 
@@ -27,15 +36,15 @@ enum Theme {
     enum Matrix {
         static let bg = Color.black
         static let greenHi = Color(red: 0.0, green: 1.0, blue: 0.255)      // #00FF41
-        static let greenMid = Color(red: 0.0, green: 0.784, blue: 0.196)   // #00C832
-        static let greenDim = Color(red: 0.0, green: 0.431, blue: 0.106)   // #006E1B
-        static let greenFaint = Color(red: 0.0, green: 0.220, blue: 0.055) // #00380E
+        static let greenMid = Color(red: 0.0, green: 0.820, blue: 0.210)   // #00D136
+        static let greenDim = Color(red: 0.0, green: 0.550, blue: 0.140)   // #008C24 (~4.9:1 on black)
+        static let greenFaint = Color(red: 0.0, green: 0.240, blue: 0.060) // #003D0F
         static let greenTrack = Color(red: 0.0, green: 0.141, blue: 0.035) // #002409
 
         static let amberHi = Color(red: 1.0, green: 0.690, blue: 0.0)      // #FFB000
-        static let amberMid = Color(red: 0.800, green: 0.541, blue: 0.0)   // #CC8A00
-        static let amberDim = Color(red: 0.400, green: 0.271, blue: 0.0)   // #664500
-        static let amberFaint = Color(red: 0.200, green: 0.133, blue: 0.0) // #332200
+        static let amberMid = Color(red: 0.850, green: 0.580, blue: 0.0)   // #D99400
+        static let amberDim = Color(red: 0.580, green: 0.390, blue: 0.0)   // #946300 (~4.5:1 on black)
+        static let amberFaint = Color(red: 0.220, green: 0.145, blue: 0.0) // #382500
 
         static func formatNodeName(_ name: String) -> String {
             name.uppercased()
@@ -73,17 +82,20 @@ enum Theme {
 }
 
 /// The rounded "glass" card in Ecobee mode, or a borderless jet-black section in Matrix mode.
-struct Card<Content: View>: View {
+struct Card<Trailing: View, Content: View>: View {
     @Environment(\.appTheme) private var theme
     var title: String?
     var matrixTitle: String?
-    var trailing: AnyView?
-    @ViewBuilder var content: Content
+    var hasTrailing: Bool
+    var trailing: Trailing
+    var content: Content
 
-    init(_ title: String? = nil, matrixTitle: String? = nil, trailing: AnyView? = nil, @ViewBuilder content: () -> Content) {
+    init(_ title: String? = nil, matrixTitle: String? = nil,
+         @ViewBuilder trailing: () -> Trailing, @ViewBuilder content: () -> Content) {
         self.title = title
         self.matrixTitle = matrixTitle
-        self.trailing = trailing
+        self.hasTrailing = true
+        self.trailing = trailing()
         self.content = content()
     }
 
@@ -91,16 +103,17 @@ struct Card<Content: View>: View {
         if theme.isMatrix {
             VStack(alignment: .leading, spacing: 8) {
                 let heading = matrixTitle ?? title
-                if heading != nil || trailing != nil {
+                if heading != nil || hasTrailing {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         if let heading {
                             Text("// \(heading.uppercased())")
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                 .tracking(1.0)
                                 .foregroundStyle(Theme.Matrix.greenDim)
+                                .accessibilityAddTraits(.isHeader)
                         }
                         Spacer(minLength: 4)
-                        trailing
+                        if hasTrailing { trailing }
                     }
                 }
                 content
@@ -110,16 +123,17 @@ struct Card<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                if title != nil || trailing != nil {
+                if title != nil || hasTrailing {
                     HStack(alignment: .firstTextBaseline) {
                         if let title {
                             Text(title.uppercased())
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .tracking(0.8)
                                 .foregroundStyle(.secondary)
+                                .accessibilityAddTraits(.isHeader)
                         }
                         Spacer(minLength: 4)
-                        trailing
+                        if hasTrailing { trailing }
                     }
                 }
                 content
@@ -135,6 +149,16 @@ struct Card<Content: View>: View {
                     .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
             )
         }
+    }
+}
+
+extension Card where Trailing == EmptyView {
+    init(_ title: String? = nil, matrixTitle: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.matrixTitle = matrixTitle
+        self.hasTrailing = false
+        self.trailing = EmptyView()
+        self.content = content()
     }
 }
 
@@ -184,7 +208,9 @@ struct DeltaBadge: View {
 }
 
 /// Crisp segmented block meter for Matrix // Raw duty-cycle & filter bars.
+/// Drawn in a single Canvas pass (no per-segment shadow layers).
 struct MatrixBlockBar: View {
+    @Environment(\.efficiencyMode) private var efficiencyMode
     var fraction: Double
     var segments: Int = 20
     var activeColor: Color = Theme.Matrix.greenHi
@@ -196,15 +222,21 @@ struct MatrixBlockBar: View {
     var body: some View {
         let clamped = max(0, min(fraction, 1))
         let filled = clamped > 0 ? max(1, Int((clamped * Double(segments)).rounded())) : 0
-        HStack(spacing: spacing) {
-            ForEach(0..<segments, id: \.self) { i in
-                let isOn = i < filled
-                Rectangle()
-                    .fill(isOn ? activeColor : inactiveColor)
-                    .frame(height: height)
-                    .shadow(color: (isOn && glow) ? activeColor.opacity(0.45) : .clear, radius: 3)
+        let useGlow = glow && !efficiencyMode.isEco && filled > 0
+
+        Canvas { ctx, size in
+            guard segments > 0 else { return }
+            let totalSpacing = spacing * CGFloat(segments - 1)
+            let segW = max(1, (size.width - totalSpacing) / CGFloat(segments))
+            for i in 0..<segments {
+                let x = CGFloat(i) * (segW + spacing)
+                let rect = CGRect(x: x, y: 0, width: segW, height: size.height)
+                ctx.fill(Path(rect), with: .color(i < filled ? activeColor : inactiveColor))
             }
         }
+        .frame(height: height)
+        .shadow(color: useGlow ? activeColor.opacity(0.35) : .clear, radius: 3)
+        .accessibilityHidden(true)
     }
 }
 
@@ -214,23 +246,28 @@ struct ScanlineOverlay: View {
         Canvas { ctx, size in
             var y: CGFloat = 0
             let lineColor = Theme.Matrix.greenHi.opacity(0.028)
+            var path = Path()
             while y < size.height {
-                ctx.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 1)), with: .color(lineColor))
+                path.addRect(CGRect(x: 0, y: y, width: size.width, height: 1))
                 y += 3
             }
+            ctx.fill(path, with: .color(lineColor))
         }
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
 /// Terminal block cursor shown next to the thermostat title in Matrix mode.
-/// Locks solid when hovered (directly or via `paused`) so clicking nearby is effortless.
+/// Locks solid when hovered, in Eco mode, or when Reduce Motion is enabled.
 struct MatrixCursor: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.efficiencyMode) private var efficiencyMode
     var animate = true
     var paused = false
     @State private var hovering = false
 
-    private var shouldBlink: Bool { animate && !paused && !hovering }
+    private var shouldBlink: Bool { animate && !paused && !hovering && !reduceMotion && !efficiencyMode.isEco }
 
     var body: some View {
         Group {
@@ -249,99 +286,106 @@ struct MatrixCursor: View {
             }
         }
         .onHover { hovering = $0 }
+        .accessibilityHidden(true)
     }
 }
 
-/// Strips macOS translucent glass rim / titlebar chrome in Matrix mode and restores
-/// native window chrome when switching back to Ecobee.
+/// Configures supported NSWindow appearance & titlebar styling for Matrix mode and
+/// cleanly restores original window properties when switching back to Ecobee.
 struct MatrixWindowChrome: NSViewRepresentable {
     var isMatrix: Bool
     var isPopover: Bool = true
 
     func makeNSView(context: Context) -> WindowObserverView {
         let v = WindowObserverView()
-        v.onWindow = { window in apply(to: window, view: v) }
+        v.onWindow = { [weak v] window in
+            guard let v else { return }
+            v.apply(isMatrix: isMatrix, isPopover: isPopover, to: window)
+        }
         return v
     }
 
     func updateNSView(_ nsView: WindowObserverView, context: Context) {
-        nsView.onWindow = { window in apply(to: window, view: nsView) }
+        nsView.onWindow = { [weak nsView] window in
+            guard let nsView else { return }
+            nsView.apply(isMatrix: isMatrix, isPopover: isPopover, to: window)
+        }
         if let window = nsView.window {
-            apply(to: window, view: nsView)
-        }
-    }
-
-    private func apply(to window: NSWindow, view: NSView) {
-        if isPopover {
-            if isMatrix {
-                window.appearance = NSAppearance(named: .darkAqua)
-                window.backgroundColor = .clear
-                window.isOpaque = false
-                setPopoverBordersHidden(true, in: window.contentView?.superview, excludingAncestorOf: view)
-            } else {
-                window.appearance = nil
-                setPopoverBordersHidden(false, in: window.contentView?.superview, excludingAncestorOf: view)
-            }
-        } else {
-            window.styleMask.insert(.resizable)
-            window.minSize = NSSize(width: 440, height: 340)
-            if isMatrix {
-                window.appearance = NSAppearance(named: .darkAqua)
-                window.backgroundColor = .black
-                window.titlebarAppearsTransparent = true
-                window.titlebarSeparatorStyle = .none
-                window.titleVisibility = .hidden
-                window.isMovableByWindowBackground = true
-                stripLayerBorders(window.contentView?.superview?.layer)
-            } else {
-                window.appearance = nil
-                window.backgroundColor = .windowBackgroundColor
-                window.titlebarAppearsTransparent = false
-                window.titlebarSeparatorStyle = .automatic
-                window.titleVisibility = .visible
-                window.isMovableByWindowBackground = false
-            }
-        }
-    }
-
-    /// Removes AppKit/popover frame border strokes around the Matrix popover without
-    /// hiding any ancestor view of our SwiftUI content, and restores them in Ecobee mode.
-    private func setPopoverBordersHidden(_ hidden: Bool, in root: NSView?, excludingAncestorOf leaf: NSView) {
-        guard let root else { return }
-        if hidden { stripLayerBorders(root.layer) }
-        for sub in root.subviews {
-            if hidden { stripLayerBorders(sub.layer) }
-            if sub !== leaf, !leaf.isDescendant(of: sub), sub is NSVisualEffectView {
-                sub.isHidden = hidden
-            }
-        }
-    }
-
-    private func stripLayerBorders(_ layer: CALayer?) {
-        guard let layer else { return }
-        if layer.borderWidth > 0 {
-            layer.borderWidth = 0
-            layer.borderColor = NSColor.clear.cgColor
-        }
-        for sub in layer.sublayers ?? [] {
-            if sub.borderWidth > 0 {
-                sub.borderWidth = 0
-                sub.borderColor = NSColor.clear.cgColor
-            }
+            nsView.apply(isMatrix: isMatrix, isPopover: isPopover, to: window)
         }
     }
 
     final class WindowObserverView: NSView {
         var onWindow: ((NSWindow) -> Void)?
+        private var lastAppliedMatrix: Bool?
+        private var savedBackgroundColor: NSColor?
+        private var savedIsOpaque: Bool?
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            lastAppliedMatrix = nil
             if let window {
-                DispatchQueue.main.async { [weak self, weak window] in
+                Task { @MainActor [weak self, weak window] in
                     guard let self, let window else { return }
                     self.onWindow?(window)
                 }
             }
         }
+
+        @MainActor
+        func apply(isMatrix: Bool, isPopover: Bool, to window: NSWindow) {
+            guard lastAppliedMatrix != isMatrix else { return }
+            lastAppliedMatrix = isMatrix
+
+            if isPopover {
+                if savedBackgroundColor == nil {
+                    savedBackgroundColor = window.backgroundColor
+                    savedIsOpaque = window.isOpaque
+                }
+                if isMatrix {
+                    window.appearance = NSAppearance(named: .darkAqua)
+                    window.backgroundColor = .black
+                    window.isOpaque = true
+                } else {
+                    window.appearance = nil
+                    if let bg = savedBackgroundColor { window.backgroundColor = bg }
+                    if let opaque = savedIsOpaque { window.isOpaque = opaque }
+                }
+            } else {
+                window.styleMask.insert(.resizable)
+                window.minSize = NSSize(width: 440, height: 340)
+                if isMatrix {
+                    window.appearance = NSAppearance(named: .darkAqua)
+                    window.backgroundColor = .black
+                    window.titlebarAppearsTransparent = true
+                    window.titlebarSeparatorStyle = .none
+                    window.titleVisibility = .hidden
+                    window.isMovableByWindowBackground = true
+                } else {
+                    window.appearance = nil
+                    window.backgroundColor = .windowBackgroundColor
+                    window.titlebarAppearsTransparent = false
+                    window.titlebarSeparatorStyle = .automatic
+                    window.titleVisibility = .visible
+                    window.isMovableByWindowBackground = false
+                }
+            }
+        }
+    }
+}
+
+/// Shared popover dimension clamping so edge drags and corner drags stay consistent.
+enum PopoverBounds {
+    @MainActor
+    static func clampedWidth(_ w: Double) -> Double {
+        min(max(w, Preferences.minPopoverWidth), Preferences.maxPopoverWidth)
+    }
+
+    @MainActor
+    static func clampedHeight(_ h: Double) -> Double {
+        let screenMax = Double((NSScreen.main?.visibleFrame.height ?? 900) - 48)
+        let maxH = max(Preferences.minPopoverHeight, min(Preferences.maxPopoverHeight, screenMax))
+        return min(max(h, Preferences.minPopoverHeight), maxH)
     }
 }
 
@@ -374,6 +418,7 @@ struct PopoverResizeGrip: View {
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .help("Drag to resize (double-click to reset)")
+        .accessibilityHidden(true)
         .onTapGesture(count: 2) {
             width = Preferences.defaultPopoverWidth
             height = Preferences.defaultPopoverHeight
@@ -384,9 +429,8 @@ struct PopoverResizeGrip: View {
                 .onChanged { value in
                     if startSize == nil { startSize = CGSize(width: width, height: height) }
                     guard let base = startSize else { return }
-                    let maxH = min(Preferences.maxPopoverHeight, Double((NSScreen.main?.visibleFrame.height ?? 900) - 48))
-                    width = min(max(base.width + value.translation.width, Preferences.minPopoverWidth), Preferences.maxPopoverWidth)
-                    height = min(max(base.height + value.translation.height, Preferences.minPopoverHeight), max(Preferences.minPopoverHeight, maxH))
+                    width = PopoverBounds.clampedWidth(base.width + value.translation.width)
+                    height = PopoverBounds.clampedHeight(base.height + value.translation.height)
                 }
                 .onEnded { _ in
                     startSize = nil
@@ -408,5 +452,6 @@ struct MatrixDotLeader: View {
                        style: StrokeStyle(lineWidth: 1, dash: [1, 3]))
         }
         .frame(minWidth: 10, maxWidth: .infinity, minHeight: 10, maxHeight: 10)
+        .accessibilityHidden(true)
     }
 }
