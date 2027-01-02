@@ -286,9 +286,13 @@ private struct MatrixUpdatesTab: View {
                         .background(updates.status == .checking ? Color.clear : Theme.Matrix.greenHi)
                 }
                 .buttonStyle(.plain)
-                .disabled(updates.status == .checking)
+                .disabled(updates.isBusy)
 
-                if updates.status == .failed {
+                if case .notInstalled = updates.status {
+                    Text("[ERR] UPDATE NOT INSTALLED")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(Theme.Matrix.amberHi)
+                } else if updates.status == .failed {
                     Text("[ERR] GITHUB UNREACHABLE")
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(Theme.Matrix.amberHi)
@@ -305,7 +309,10 @@ private struct MatrixUpdatesTab: View {
                         .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                         .foregroundStyle(Theme.Matrix.amberHi)
                     Spacer()
-                    Button("[DOWNLOAD]") { NSWorkspace.shared.open(UpdateChecker.releasesPage) }
+                    Button(updates.status == .installing ? "[UPDATING...]" : updates.canInstall ? "[UPDATE]" : "[DOWNLOAD]") {
+                        Task { await updates.update() }
+                    }
+                        .disabled(updates.isBusy)
                         .buttonStyle(.plain)
                         .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                         .foregroundStyle(Theme.Matrix.greenHi)
@@ -314,7 +321,8 @@ private struct MatrixUpdatesTab: View {
 
             MatrixToggleRow("WEEKLY_CHECK", isOn: $updates.automatic)
 
-            Text("TO UPDATE: QUIT BEELIEVER, DRAG NEW APP INTO APPLICATIONS AND CLICK REPLACE. KEYCHAIN & SETTINGS ARE PRESERVED.")
+            Text(updates.canInstall ? "UPDATING RESTARTS BEELIEVER. KEYCHAIN & SETTINGS ARE PRESERVED."
+                 : "TO UPDATE: QUIT BEELIEVER, DRAG NEW APP INTO APPLICATIONS AND CLICK REPLACE. KEYCHAIN & SETTINGS ARE PRESERVED.")
                 .font(.system(size: 9.5, design: .monospaced))
                 .foregroundStyle(Theme.Matrix.greenDim)
         }
@@ -606,17 +614,21 @@ private struct UpdateSettings: View {
                     Button(updates.status == .checking ? "Checking…" : "Check for updates") {
                         Task { await updates.check() }
                     }
-                    .disabled(updates.status == .checking)
+                    .disabled(updates.isBusy)
                     if let message { Text(message).font(.callout).foregroundStyle(.secondary) }
                 }
                 if let version = updates.available {
                     LabeledContent("Version \(version) is available") {
-                        Button("Download from GitHub") { NSWorkspace.shared.open(UpdateChecker.releasesPage) }
+                        Button(updates.status == .installing ? "Updating…" : updates.canInstall ? "Update and restart" : "Download from GitHub") {
+                            Task { await updates.update() }
+                        }
+                        .disabled(updates.isBusy)
                     }
                 }
                 Toggle("Check once a week", isOn: $updates.automatic)
             } footer: {
-                Text("To update, quit Beeliever, then drag the new version into Applications and click Replace. Your API key and settings are kept.")
+                Text(updates.canInstall ? "Updating restarts Beeliever. Your API key and settings are kept."
+                     : "To update, quit Beeliever, then drag the new version into Applications and click Replace. Your API key and settings are kept.")
                     .font(.caption).foregroundStyle(.secondary)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -628,6 +640,7 @@ private struct UpdateSettings: View {
     private var message: String? {
         switch updates.status {
         case .failed: return "Couldn't reach GitHub. Try again later."
+        case .notInstalled(let reason): return "The update wasn't installed. \(reason)"
         case .upToDate where updates.available == nil: return "You're up to date."
         default: return nil
         }
